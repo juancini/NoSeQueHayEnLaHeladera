@@ -38,6 +38,8 @@ repositorios Dart locales, nunca mediante HTTP.
 - Lista de compras derivada al consultar: nunca comprado, vencido o marcado vacío.
 - Acciones rápidas para marcar comprado, vacío o eliminar; productos faltantes aparecen primero.
 - Duración sugerida de 3, 5 o 7 días, o un valor personalizado.
+- Recordatorios locales configurables por días y hora; avisan solo cuando hay
+  productos faltantes y sus ajustes no se sincronizan entre teléfonos.
 - Creación de hogar e invitación/unión mediante QR con secreto aleatorio de 32 bytes.
 - Sincronización bidireccional HTTP autenticada con HMAC-SHA256 sobre la red local;
   descubrimiento automático de teléfonos del mismo hogar y sincronización mientras
@@ -48,3 +50,8 @@ El intercambio de filas agrega un cursor local al protocolo para confirmar el cu
 de cambios enviados. Al volver a primer plano se reanuda la búsqueda de pares; las
 escrituras locales disparan una sincronización con los pares descubiertos. La app no
 promete sincronización con las apps cerradas o suspendidas.
+
+## Licencia
+
+Este proyecto está publicado bajo la licencia MIT. Consulta el archivo [LICENSE](LICENSE)
+para ver el texto completo.

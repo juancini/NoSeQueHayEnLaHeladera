@@ -20,7 +20,7 @@ class AppDatabase {
         path.join(await getDatabasesPath(), 'heladera.sqlite');
     final database = await openDatabase(
       dbPath,
-      version: 2,
+      version: 3,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, version) async {
         await db.execute('''
@@ -68,6 +68,14 @@ class AppDatabase {
             value TEXT NOT NULL
           )
         ''');
+        await db.execute('''
+          CREATE TABLE reminder_schedule (
+            id TEXT PRIMARY KEY,
+            weekdays INTEGER NOT NULL,
+            hour INTEGER NOT NULL,
+            minute INTEGER NOT NULL
+          )
+        ''');
         await db.execute(
           "INSERT INTO local_state(key, value) VALUES('seq_counter', '0')",
         );
@@ -75,6 +83,16 @@ class AppDatabase {
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
           await db.execute('ALTER TABLE product ADD COLUMN image_src TEXT');
+        }
+        if (oldVersion < 3) {
+          await db.execute('''
+            CREATE TABLE reminder_schedule (
+              id TEXT PRIMARY KEY,
+              weekdays INTEGER NOT NULL,
+              hour INTEGER NOT NULL,
+              minute INTEGER NOT NULL
+            )
+          ''');
         }
       },
     );

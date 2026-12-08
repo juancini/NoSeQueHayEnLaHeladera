@@ -2,11 +2,14 @@ import 'dart:async';
 
 import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../features/household/domain/entities/household_invite.dart';
 import '../features/household/presentation/pages/household_page.dart';
 import '../features/groceries/presentation/pages/grocery_page.dart';
 import '../features/groceries/presentation/widgets/kitchen_background.dart';
+import '../features/reminders/data/reminder_notification_scheduler.dart';
+import '../features/reminders/presentation/providers/reminder_providers.dart';
 
 TextTheme _boldTextTheme(TextTheme theme) => TextTheme(
       displayLarge: theme.displayLarge?.copyWith(fontWeight: FontWeight.bold),
@@ -27,23 +30,29 @@ TextTheme _boldTextTheme(TextTheme theme) => TextTheme(
       labelSmall: theme.labelSmall?.copyWith(fontWeight: FontWeight.bold),
     );
 
-class HeladeraApp extends StatefulWidget {
+class HeladeraApp extends ConsumerStatefulWidget {
   const HeladeraApp({super.key});
 
   @override
-  State<HeladeraApp> createState() => _HeladeraAppState();
+  ConsumerState<HeladeraApp> createState() => _HeladeraAppState();
 }
 
-class _HeladeraAppState extends State<HeladeraApp> {
+class _HeladeraAppState extends ConsumerState<HeladeraApp>
+    with WidgetsBindingObserver {
   final _navigatorKey = GlobalKey<NavigatorState>();
   late final AppLinks _appLinks;
   StreamSubscription<Uri>? _linkSubscription;
+  ReminderNotificationScheduler? _reminderScheduler;
   String? _lastOpenedInvite;
   String? _pendingInvite;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_refreshReminders(start: true));
+    });
     _appLinks = AppLinks();
     _linkSubscription = _appLinks.uriLinkStream.listen(
       _handleIncomingLink,
@@ -60,6 +69,35 @@ class _HeladeraAppState extends State<HeladeraApp> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_openInitialLink());
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshReminders());
+    }
+  }
+
+  Future<void> _refreshReminders({bool start = false}) async {
+    try {
+      final ReminderNotificationScheduler activeScheduler =
+          _reminderScheduler ??
+              ref.read(reminderNotificationSchedulerProvider);
+      _reminderScheduler = activeScheduler;
+      if (start) {
+        await activeScheduler.start();
+      } else {
+        await activeScheduler.refreshNow();
+      }
+    } catch (error, stackTrace) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stackTrace,
+          library: 'reminder notifications',
+        ),
+      );
+    }
   }
 
   Future<void> _openInitialLink() async {
@@ -103,7 +141,9 @@ class _HeladeraAppState extends State<HeladeraApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_linkSubscription?.cancel());
+    unawaited(_reminderScheduler?.dispose());
     super.dispose();
   }
 

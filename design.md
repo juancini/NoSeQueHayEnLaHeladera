@@ -645,3 +645,35 @@ Discovery must not bypass response signature verification or household checks.
   households are ignored; no address-range scanning is performed; errors are
   visible; and no sync is claimed complete until the authenticated exchange
   succeeds.
+
+## 14. Local shopping reminders
+
+- Each app installation may save any number of reminders. A reminder contains
+  a non-empty set of weekdays (Monday through Sunday) and a local wall-clock
+  time. Reminder rows are local-only SQLite data; they are not products,
+  household members, or sync rows and have no sync sequence.
+- At each scheduled occurrence, the notification body is the comma-separated
+  names of products whose derived `needs_buying` status is true at that
+  occurrence. Do not schedule an occurrence when that list is empty.
+- Choose a title pseudorandomly from the configured title pool for each
+  occurrence. Keep that title stable when rebuilding the same pending
+  occurrence.
+- Rebuild pending notifications after reminder/product changes and on app
+  startup or foreground resume. Use the existing derived product status and
+  predict expiry from `last_bought_at` and `lasts_days`; never persist missing
+  status separately.
+- Local notifications contain a snapshot because the operating system cannot
+  query the app's SQLite database at delivery time. Household sync is not
+  guaranteed while the app is closed, so changes from another phone can only
+  update pending notifications after this app resumes.
+- iOS limits pending local notifications. Keep a rolling queue of at most 60
+  upcoming occurrences across all reminders and rebuild it when the app opens
+  or resumes. Users can save unlimited reminder settings, but the next pending
+  occurrences are replenished when the app runs.
+- Request notification permission when the user saves a reminder. Surface
+  denied permission and scheduling failures; do not report a reminder as active
+  when the OS rejected scheduling.
+- Verify weekday/time persistence, timezone and daylight-saving behavior,
+  random-title stability, empty-list skipping, expiry-derived status, product
+  refresh after local and sync changes, schema migration, and that reminder
+  rows never enter sync.

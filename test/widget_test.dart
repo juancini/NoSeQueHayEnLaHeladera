@@ -5,6 +5,8 @@ import 'package:no_se_que_hay_en_la_heladera/app/app.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/entities/product.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/providers/grocery_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/reminders/data/reminder_notification_scheduler.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/providers/reminder_providers.dart';
 
 void main() {
   testWidgets('renders the grocery screen', (WidgetTester tester) async {
@@ -14,6 +16,9 @@ void main() {
           productsProvider
               .overrideWith((ref) => Stream.value(const <Product>[])),
           currentHouseholdProvider.overrideWith((ref) async => null),
+          reminderNotificationSchedulerProvider.overrideWithValue(
+            _FakeReminderScheduler(),
+          ),
         ],
         child: const HeladeraApp(),
       ),
@@ -32,4 +37,21 @@ void main() {
     expect(theme.primaryTextTheme.bodyMedium?.fontWeight, FontWeight.bold);
     expect(tester.takeException(), isNull);
   });
+}
+
+class _FakeReminderScheduler implements ReminderNotificationScheduler {
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<bool> requestPermission() async => true;
+
+  @override
+  Future<void> refreshNow() async {}
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

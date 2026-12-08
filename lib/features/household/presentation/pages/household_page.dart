@@ -7,6 +7,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../../sync/data/sync_service.dart';
 import '../../../sync/presentation/providers/sync_providers.dart';
+import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
 import '../../domain/entities/household_invite.dart';
 import '../providers/household_providers.dart';
 import '../widgets/qr_scanner_page.dart';
@@ -497,6 +498,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
                   ],
                 ),
               ],
+              const ReminderSettingsSection(),
             ],
           );
         },

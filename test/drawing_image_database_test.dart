@@ -60,6 +60,10 @@ void main() {
     final columns =
         await appDatabase.database.rawQuery('PRAGMA table_info(product)');
     expect(columns.map((column) => column['name']), contains('image_src'));
+    final reminderColumns = await appDatabase.database
+        .rawQuery('PRAGMA table_info(reminder_schedule)');
+    expect(
+        reminderColumns.map((column) => column['name']), contains('weekdays'));
     final row = (await appDatabase.database.query('product')).single;
     expect(row['name'], 'Leche');
     expect(row['image_src'], isNull);

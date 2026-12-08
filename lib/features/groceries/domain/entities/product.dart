@@ -24,10 +24,14 @@ class Product {
   final String lastWriterMemberId;
 
   bool get needsBuying {
+    return needsBuyingAt(DateTime.now().toUtc());
+  }
+
+  bool needsBuyingAt(DateTime time) {
     final boughtAt = lastBoughtAt;
     return boughtAt == null ||
         (lastEmptiedAt != null && lastEmptiedAt! > boughtAt) ||
-        DateTime.now().toUtc().millisecondsSinceEpoch >=
+        time.toUtc().millisecondsSinceEpoch >=
             boughtAt + lastsDays * Duration.millisecondsPerDay;
   }
 

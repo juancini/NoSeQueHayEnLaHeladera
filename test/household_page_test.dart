@@ -9,6 +9,46 @@ import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/repositories/household_repository.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/pages/household_page.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/reminders/domain/entities/reminder_schedule.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/reminders/domain/repositories/reminder_repository.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/reminders/data/reminder_notification_scheduler.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/providers/reminder_providers.dart';
+
+class _ReminderRepository implements ReminderRepository {
+  final List<ReminderSchedule> reminders = [];
+
+  @override
+  Stream<List<ReminderSchedule>> watchReminders() =>
+      Stream.value(List.unmodifiable(reminders));
+
+  @override
+  Future<void> saveReminder(ReminderSchedule reminder) async {
+    reminders.removeWhere((item) => item.id == reminder.id);
+    reminders.add(reminder);
+  }
+
+  @override
+  Future<void> deleteReminder(String id) async {
+    reminders.removeWhere((item) => item.id == id);
+  }
+}
+
+class _ReminderScheduler implements ReminderNotificationScheduler {
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<bool> requestPermission() async => true;
+
+  @override
+  Future<void> refreshNow() async {}
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 class _HouseholdRepository implements HouseholdRepository {
   Household? household;
@@ -55,6 +95,9 @@ void main() {
         overrides: [
           householdRepositoryProvider.overrideWithValue(repository),
           currentHouseholdProvider.overrideWith((ref) => repository.current()),
+          remindersProvider.overrideWith(
+            (ref) => Stream.value(const <ReminderSchedule>[]),
+          ),
         ],
         child: const MaterialApp(home: HouseholdPage()),
       ),
@@ -83,6 +126,9 @@ void main() {
         overrides: [
           householdRepositoryProvider.overrideWithValue(repository),
           currentHouseholdProvider.overrideWith((ref) => repository.current()),
+          remindersProvider.overrideWith(
+            (ref) => Stream.value(const <ReminderSchedule>[]),
+          ),
         ],
         child: const MaterialApp(home: HouseholdPage()),
       ),
@@ -96,6 +142,44 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('creates a reminder with weekdays and a selected time',
+      (tester) async {
+    final householdRepository = _HouseholdRepository()
+      ..household = const Household(id: 'home-id', name: 'Casa');
+    final reminderRepository = _ReminderRepository();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          householdRepositoryProvider.overrideWithValue(householdRepository),
+          currentHouseholdProvider
+              .overrideWith((ref) => householdRepository.current()),
+          reminderRepositoryProvider.overrideWithValue(reminderRepository),
+          remindersProvider.overrideWith(
+            (ref) => Stream.value(const <ReminderSchedule>[]),
+          ),
+          reminderNotificationSchedulerProvider.overrideWithValue(
+            _ReminderScheduler(),
+          ),
+        ],
+        child: const MaterialApp(home: HouseholdPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.scrollUntilVisible(find.text('Agregar recordatorio'), 300);
+    await tester.tap(find.text('Agregar recordatorio'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Guardar'));
+    await tester.pumpAndSettle();
+
+    expect(reminderRepository.reminders, hasLength(1));
+    expect(reminderRepository.reminders.single.weekdays, 31);
+    expect(reminderRepository.reminders.single.hour, 19);
+    expect(reminderRepository.reminders.single.minute, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('offers automatic sync with a manual IP fallback',
       (tester) async {
     final repository = _HouseholdRepository()
@@ -105,6 +189,9 @@ void main() {
         overrides: [
           householdRepositoryProvider.overrideWithValue(repository),
           currentHouseholdProvider.overrideWith((ref) => repository.current()),
+          remindersProvider.overrideWith(
+            (ref) => Stream.value(const <ReminderSchedule>[]),
+          ),
         ],
         child: const MaterialApp(home: HouseholdPage()),
       ),
@@ -125,6 +212,9 @@ void main() {
         overrides: [
           householdRepositoryProvider.overrideWithValue(repository),
           currentHouseholdProvider.overrideWith((ref) => repository.current()),
+          remindersProvider.overrideWith(
+            (ref) => Stream.value(const <ReminderSchedule>[]),
+          ),
         ],
         child: const MaterialApp(home: HouseholdPage()),
       ),
@@ -161,6 +251,9 @@ void main() {
         overrides: [
           householdRepositoryProvider.overrideWithValue(repository),
           currentHouseholdProvider.overrideWith((ref) => repository.current()),
+          remindersProvider.overrideWith(
+            (ref) => Stream.value(const <ReminderSchedule>[]),
+          ),
         ],
         child: MaterialApp(
           home: HouseholdPage(
