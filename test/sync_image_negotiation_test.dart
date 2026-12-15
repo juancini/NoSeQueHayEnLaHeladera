@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:no_se_que_hay_en_la_heladera/features/sync/domain/sync_image_negotiation.dart';
+import 'package:heladera_sync/heladera_sync.dart';
 
 void main() {
   test('manifest requests only image hashes the other device lacks', () {

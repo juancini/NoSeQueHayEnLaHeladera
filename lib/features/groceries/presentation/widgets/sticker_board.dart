@@ -25,6 +25,7 @@ import 'sticker_view.dart';
 class StickerBoard extends ConsumerStatefulWidget {
   const StickerBoard({
     required this.products,
+    required this.paper,
     required this.shoppingOnly,
     required this.arranging,
     required this.onArrange,
@@ -32,6 +33,7 @@ class StickerBoard extends ConsumerStatefulWidget {
   });
 
   final List<Product> products;
+  final Color paper;
 
   /// Shows only what needs buying, closing the empty space between stickers.
   final bool shoppingOnly;
@@ -394,7 +396,8 @@ class _StickerBoardState extends ConsumerState<StickerBoard> {
         if (products.containsKey(id)) id: sticker,
     };
     if (stickers.isEmpty && products.isNotEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      // It takes an instant, too short for a spinner.
+      return NotebookPage(paper: widget.paper, child: const SizedBox.expand());
     }
     if (widget.shoppingOnly) {
       stickers = StickerBoardLayout.withoutEmptyBands(stickers);
@@ -478,6 +481,7 @@ class _StickerBoardState extends ConsumerState<StickerBoard> {
       },
     );
     return NotebookPage(
+      paper: widget.paper,
       scroll: _scrollController,
       child: Scrollbar(
         controller: _scrollController,

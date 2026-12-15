@@ -1,0 +1,14 @@
+name: heladera_sync
+description: Lo que los teléfonos y el servidor tienen que hacer igual para sincronizar.
+publish_to: "none"
+version: 1.0.0
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+# Nothing from Flutter: the server uses it too.
+dependencies:
+  crypto: ^3.0.6
+  path: ^1.9.1
+  sqflite_common: ^2.5.0
+  uuid: ^4.5.1

@@ -2,19 +2,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:no_se_que_hay_en_la_heladera/app/app.dart';
-import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/entities/product.dart';
-import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/providers/grocery_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/household.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shopping_list.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/presentation/providers/list_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/data/reminder_notification_scheduler.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/providers/reminder_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
+
+import 'fake_sync_service.dart';
 
 void main() {
   testWidgets('renders the grocery screen', (WidgetTester tester) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          productsProvider
-              .overrideWith((ref) => Stream.value(const <Product>[])),
+          listsProvider
+              .overrideWith((ref) => Stream.value(const <ShoppingList>[])),
+          lastOpenListIdProvider.overrideWith((ref) async => null),
           currentHouseholdProvider.overrideWith((ref) async => null),
           reminderNotificationSchedulerProvider.overrideWithValue(
             _FakeReminderScheduler(),
@@ -26,17 +31,53 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No se que hay en la heladerApp'), findsOneWidget);
-    expect(find.text('Creá o unite a un hogar para agregar productos.'),
+    expect(find.textContaining('Creá o unite a un hogar'),
         findsOneWidget);
     final theme = Theme.of(
       tester.element(
-          find.text('Creá o unite a un hogar para agregar productos.')),
+          find.textContaining('Creá o unite a un hogar')),
     );
     expect(theme.textTheme.bodyMedium?.fontWeight, FontWeight.bold);
     expect(theme.textTheme.titleMedium?.fontWeight, FontWeight.bold);
     expect(theme.primaryTextTheme.bodyMedium?.fontWeight, FontWeight.bold);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('the app starts syncing by itself when there is a household',
+      (tester) async {
+    expect(
+      await _syncCallsWith(tester, const Household(id: 'home', name: 'Casa')),
+      ['start'],
+    );
+  });
+
+  testWidgets('without a household there is nothing to sync', (tester) async {
+    expect(await _syncCallsWith(tester, null), isEmpty);
+  });
+}
+
+/// Opens the whole app and returns what it asked the sync to do.
+Future<List<String>> _syncCallsWith(
+  WidgetTester tester,
+  Household? household,
+) async {
+  final sync = FakeSyncService();
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        listsProvider
+            .overrideWith((ref) => Stream.value(const <ShoppingList>[])),
+        lastOpenListIdProvider.overrideWith((ref) async => null),
+        currentHouseholdProvider.overrideWith((ref) async => household),
+        syncServiceProvider.overrideWithValue(sync),
+        reminderNotificationSchedulerProvider
+            .overrideWithValue(_FakeReminderScheduler()),
+      ],
+      child: const HeladeraApp(),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return sync.calls;
 }
 
 class _FakeReminderScheduler implements ReminderNotificationScheduler {

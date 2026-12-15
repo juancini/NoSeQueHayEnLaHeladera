@@ -33,6 +33,10 @@ void main() {
       occurrences.first.scheduledAt.millisecondsSinceEpoch,
       DateTime.utc(2026, 11, 2, 19).millisecondsSinceEpoch,
     );
+    expect(
+      occurrences.map((occurrence) => occurrence.scheduledAt.weekday).toSet(),
+      {DateTime.monday, DateTime.friday},
+    );
     expect(occurrences.first.body, 'Leche, Huevos');
     expect(ReminderNotificationPlanner.titles, contains(occurrences.first.title));
   });
@@ -101,6 +105,28 @@ void main() {
     expect(occurrences.first.body, 'Leche');
   });
 
+  test('plans no notification when nothing is going to be missing', () {
+    List<ReminderNotificationOccurrence> plan({required bool restocks}) =>
+        planner.plan(
+          reminders: [_reminder(weekdays: 127, hour: 19, minute: 0)],
+          products: [
+            _product(
+              'scarf',
+              'Bufanda',
+              lastBoughtAt:
+                  DateTime.utc(2026, 11, 2, 12).millisecondsSinceEpoch,
+              restocks: restocks,
+            ),
+          ],
+          now: DateTime.utc(2026, 11, 2, 13),
+          location: location,
+        );
+
+    expect(plan(restocks: true), isNotEmpty);
+    // Something bought once never runs out.
+    expect(plan(restocks: false), isEmpty);
+  });
+
   test('plans no notification for an empty product list', () {
     expect(
       planner.plan(
@@ -133,12 +159,14 @@ Product _product(
   String name, {
   int lastsDays = 5,
   int? lastBoughtAt,
+  bool restocks = true,
 }) =>
     Product(
       id: id,
       name: name,
       lastsDays: lastsDays,
       lastBoughtAt: lastBoughtAt,
+      restocks: restocks,
       updatedAt: 1,
       sequence: 1,
       lastWriterMemberId: 'member',

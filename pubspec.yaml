@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  heladera_sync:
+    path: packages/heladera_sync
   app_links: ^6.4.1
   flutter_riverpod: ^2.6.1
   sqflite: ^2.4.2
@@ -21,7 +23,7 @@ dependencies:
   path_provider: ^2.1.6
   flutter_svg: ^2.2.0
   flutter_local_notifications: 18.0.1
-  flutter_timezone: 1.0.8
+  flutter_timezone: ^5.1.1
   timezone: 0.10.1
 
 dev_dependencies:

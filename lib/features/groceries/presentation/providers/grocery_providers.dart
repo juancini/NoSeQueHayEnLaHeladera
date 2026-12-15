@@ -31,6 +31,8 @@ final savedStickerPlacementsProvider =
   (ref) => ref.watch(stickerPlacementRepositoryProvider).load(),
 );
 
-final productsProvider = StreamProvider<List<Product>>(
-  (ref) => ref.watch(groceryRepositoryProvider).watchProducts(),
+/// The products of each list, by its id.
+final productsProvider =
+    StreamProvider.autoDispose.family<List<Product>, String>(
+  (ref, listId) => ref.watch(groceryRepositoryProvider).watchProducts(listId),
 );

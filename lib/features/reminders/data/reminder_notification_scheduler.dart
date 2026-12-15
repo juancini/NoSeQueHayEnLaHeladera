@@ -45,7 +45,7 @@ class ReminderNotificationScheduler {
   Future<void> start() async {
     await _ensureInitialized();
     if (_disposed) return;
-    _productsSubscription ??= _groceryRepository.watchProducts().listen(
+    _productsSubscription ??= _groceryRepository.watchHouseholdProducts().listen(
       (products) {
         final signature = _productSignature(products);
         if (signature == _productsSignature) return;
@@ -98,7 +98,7 @@ class ReminderNotificationScheduler {
 
   Future<void> refreshNow() async {
     await _ensureInitialized();
-    _products ??= await _groceryRepository.watchProducts().first;
+    _products ??= await _groceryRepository.watchHouseholdProducts().first;
     _reminders ??= await _reminderRepository.watchReminders().first;
     await _queueRefresh();
   }
@@ -109,7 +109,7 @@ class ReminderNotificationScheduler {
 
   Future<void> _initialize() async {
     tz_data.initializeTimeZones();
-    final timeZoneName = await FlutterTimezone.getLocalTimezone();
+    final timeZoneName = (await FlutterTimezone.getLocalTimezone()).identifier;
     _location = tz.getLocation(timeZoneName);
     tz.setLocalLocation(_location!);
     final initialized = await _plugin.initialize(

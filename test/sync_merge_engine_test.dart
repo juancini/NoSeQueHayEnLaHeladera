@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:no_se_que_hay_en_la_heladera/features/sync/domain/sync_merge_engine.dart';
+import 'package:heladera_sync/heladera_sync.dart';
 
 Map<String, Object?> row({
   required String name,
@@ -14,7 +14,7 @@ Map<String, Object?> row({
 }) =>
     {
       'id': 'milk',
-      'household_id': 'home',
+      'list_id': 'list',
       'name': name,
       'lasts_days': lastsDays,
       'last_bought_at': boughtAt,
@@ -37,6 +37,18 @@ void main() {
 
       expect(merged['last_bought_at'], 100);
       expect(merged['last_emptied_at'], 200);
+
+      // Also when both have them, whichever was edited last.
+      final older = row(
+          name: 'Leche', updatedAt: 9, writer: 'a', boughtAt: 10, emptiedAt: 20);
+      final newer = row(
+          name: 'Leche', updatedAt: 1, writer: 'b', boughtAt: 40, emptiedAt: 30);
+      for (final (local, incoming) in [(older, newer), (newer, older)]) {
+        final both =
+            SyncMergeEngine.mergeProduct(local: local, incoming: incoming);
+        expect(both['last_bought_at'], 40);
+        expect(both['last_emptied_at'], 30);
+      }
     });
 
     test('chooses metadata by updated time then writer id', () {

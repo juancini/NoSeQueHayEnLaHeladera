@@ -4,11 +4,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/database/app_database.dart';
+import '../../../groceries/presentation/providers/grocery_providers.dart';
 import '../../data/auto_sync.dart';
 import '../../data/sync_service.dart';
 
 final syncServiceProvider = Provider<SyncService>((ref) {
-  final service = SyncService(ref.watch(appDatabaseProvider));
+  final service = SyncService(
+    ref.watch(appDatabaseProvider),
+    imageStorage: ref.watch(drawingImageStorageProvider),
+  );
   ref.onDispose(() {
     unawaited(
       service.dispose().catchError((Object error, StackTrace stackTrace) {

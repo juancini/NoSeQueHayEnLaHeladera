@@ -20,14 +20,21 @@ class SqliteGroceryRepository implements GroceryRepository {
   static const _uuid = Uuid();
 
   @override
-  Stream<List<Product>> watchProducts() {
+  Stream<List<Product>> watchProducts(String listId) =>
+      _watch('list.id = ?', [listId]);
+
+  @override
+  Stream<List<Product>> watchHouseholdProducts() =>
+      _watch('list.household_id IS NOT NULL', const []);
+
+  Stream<List<Product>> _watch(String where, List<Object?> whereArgs) {
     late StreamController<List<Product>> controller;
     StreamSubscription<void>? changesSubscription;
     Timer? refreshTimer;
 
     Future<void> refresh() async {
       try {
-        controller.add(await _loadProducts());
+        controller.add(await _loadProducts(where, whereArgs));
       } catch (error, stackTrace) {
         controller.addError(error, stackTrace);
       }
@@ -48,21 +55,23 @@ class SqliteGroceryRepository implements GroceryRepository {
     return controller.stream;
   }
 
-  @override
-  Stream<List<Product>> watchShoppingList() => watchProducts()
-      .map((products) => products.where((p) => p.needsBuying).toList());
-
-  Future<List<Product>> _loadProducts() async {
-    final rows = await _appDatabase.database.query(
-      'product',
-      where: 'deleted_at IS NULL',
-      orderBy: 'name COLLATE NOCASE ASC, id ASC',
+  Future<List<Product>> _loadProducts(
+    String where,
+    List<Object?> whereArgs,
+  ) async {
+    final rows = await _appDatabase.database.rawQuery(
+      'SELECT product.*, list.restocks AS restocks FROM product '
+      'JOIN list ON list.id = product.list_id '
+      'WHERE product.deleted_at IS NULL AND list.deleted_at IS NULL AND $where '
+      'ORDER BY product.name COLLATE NOCASE ASC, product.id ASC',
+      whereArgs,
     );
     return rows.map(Product.fromMap).toList();
   }
 
   @override
   Future<Product> addProduct(
+    String listId,
     String name,
     int lastsDays, {
     Uint8List? stickerSvg,
@@ -84,17 +93,18 @@ class SqliteGroceryRepository implements GroceryRepository {
         stickerSvg == null ? null : await _imageStorage.save(stickerSvg);
     late Product product;
     await _appDatabase.database.transaction((transaction) async {
-      final householdRows = await transaction.query('household', limit: 1);
-      if (householdRows.isEmpty) {
-        throw StateError(
-          'Primero tenés que crear o unirte a un hogar para agregar productos',
-        );
-      }
-      final householdId = householdRows.first['id'] as String;
+      final lists = await transaction.query(
+        'list',
+        columns: ['restocks'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [listId],
+        limit: 1,
+      );
+      if (lists.isEmpty) throw StateError('No existe la lista solicitada');
       final sequence = await _appDatabase.nextSequence(transaction);
       final row = <String, Object?>{
         'id': _uuid.v4(),
-        'household_id': householdId,
+        'list_id': listId,
         'name': normalizedName,
         'lasts_days': lastsDays,
         'last_bought_at': null,
@@ -107,7 +117,7 @@ class SqliteGroceryRepository implements GroceryRepository {
         'image_updated_at': imageSrc == null ? null : now,
       };
       await transaction.insert('product', row);
-      product = Product.fromMap(row);
+      product = Product.fromMap({...row, ...lists.first});
     });
     _appDatabase.notifyChanged();
     return product;

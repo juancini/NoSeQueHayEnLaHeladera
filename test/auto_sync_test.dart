@@ -1,49 +1,16 @@
-import 'dart:async';
-
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/auto_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_service.dart';
 
-class _SyncService implements SyncService {
-  final _states = StreamController<SyncState>.broadcast(sync: true);
-  final List<String> calls = [];
-
-  /// What the next starts do. Works when empty.
-  final List<SyncPhase> failures = [];
-
-  @override
-  bool isRunning = false;
-
-  @override
-  Stream<SyncState> get states => _states.stream;
-
-  @override
-  Future<void> start() async {
-    calls.add('start');
-    final failure = failures.isEmpty ? null : failures.removeAt(0);
-    isRunning = failure != SyncPhase.error;
-    _states.add(SyncState(phase: failure ?? SyncPhase.searching));
-    if (failure == SyncPhase.error) throw StateError('port in use');
-  }
-
-  @override
-  Future<void> stop() async {
-    calls.add('stop');
-    isRunning = false;
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      super.noSuchMethod(invocation);
-}
+import 'fake_sync_service.dart';
 
 void main() {
-  late _SyncService service;
+  late FakeSyncService service;
   late AutoSync autoSync;
 
   Future<void> open(WidgetTester tester) async {
-    service = _SyncService();
+    service = FakeSyncService();
     autoSync = AutoSync(service);
     addTearDown(autoSync.dispose);
   }
@@ -73,6 +40,9 @@ void main() {
     // Joining another one has to start again with its secret.
     await autoSync.setHousehold('other');
     expect(service.calls, ['start', 'start']);
+
+    await autoSync.setHousehold(null);
+    expect(service.calls, ['start', 'start', 'stop']);
   });
 
   testWidgets('keeps trying when it cannot start or be found', (tester) async {

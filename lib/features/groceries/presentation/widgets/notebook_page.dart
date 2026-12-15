@@ -2,13 +2,19 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/theme/cafe_theme.dart';
 
-/// A sheet of lined paper taped to the background, to stick things on.
+/// A sheet of lined paper to stick things on.
 ///
 /// Its lines and holes move with [scroll], so whatever scrolls over it seems
 /// stuck to the paper.
 class NotebookPage extends StatelessWidget {
-  const NotebookPage({required this.child, this.scroll, super.key});
+  const NotebookPage({
+    required this.paper,
+    required this.child,
+    this.scroll,
+    super.key,
+  });
 
+  final Color paper;
   final ScrollController? scroll;
   final Widget child;
 
@@ -31,8 +37,7 @@ class NotebookPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => CustomPaint(
-        painter: _PaperPainter(scroll),
-        foregroundPainter: const _TapePainter(),
+        painter: _PaperPainter(paper, scroll),
         child: Padding(
           padding: _insets,
           child: ClipRRect(
@@ -46,11 +51,11 @@ class NotebookPage extends StatelessWidget {
 }
 
 class _PaperPainter extends CustomPainter {
-  const _PaperPainter(this.scroll) : super(repaint: scroll);
+  const _PaperPainter(this.paper, this.scroll) : super(repaint: scroll);
 
+  final Color paper;
   final ScrollController? scroll;
 
-  static const _paper = Color(0xFFFBE9DC);
   static const _lineColor = Color(0x3D7FA8C9);
   static const _marginColor = Color(0x66E58A86);
   static const _holeColor = Color(0xFFF5F0DF);
@@ -85,7 +90,7 @@ class _PaperPainter extends CustomPainter {
           ..color = CafeColors.coffee.withValues(alpha: 0.25)
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
       )
-      ..drawRRect(page, Paint()..color = _paper)
+      ..drawRRect(page, Paint()..color = paper)
       ..save()
       ..clipRRect(page);
     final bottom = size.height + NotebookPage._below;
@@ -136,51 +141,6 @@ class _PaperPainter extends CustomPainter {
     ..strokeWidth = width;
 
   @override
-  bool shouldRepaint(_PaperPainter oldDelegate) => oldDelegate.scroll != scroll;
-}
-
-/// Two strips of decorated tape that hold the page by its top corners.
-class _TapePainter extends CustomPainter {
-  const _TapePainter();
-
-  static const _size = Size(70, 20);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    _paintStrip(canvas, const Offset(50, 7), -0.12, const Color(0xD9F3B5AE));
-    _paintStrip(
-      canvas,
-      Offset(size.width - 56, 7),
-      0.1,
-      const Color(0xD9A9D3BC),
-    );
-  }
-
-  void _paintStrip(Canvas canvas, Offset center, double angle, Color color) {
-    final strip = Rect.fromCenter(
-      center: Offset.zero,
-      width: _size.width,
-      height: _size.height,
-    );
-    canvas
-      ..save()
-      ..translate(center.dx, center.dy)
-      ..rotate(angle)
-      ..clipRect(strip)
-      ..drawRect(strip, Paint()..color = color);
-    final stripe = Paint()
-      ..color = const Color(0x66FFFFFF)
-      ..strokeWidth = 3;
-    for (var x = strip.left; x <= strip.right; x += 10) {
-      canvas.drawLine(
-        Offset(x - 4, strip.bottom),
-        Offset(x + 4, strip.top),
-        stripe,
-      );
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_TapePainter oldDelegate) => false;
+  bool shouldRepaint(_PaperPainter oldDelegate) =>
+      oldDelegate.paper != paper || oldDelegate.scroll != scroll;
 }

@@ -16,6 +16,32 @@ import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/wid
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/widgets/sticker_handle.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/household.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shopping_list.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/repositories/list_repository.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/presentation/providers/list_providers.dart';
+
+const _superList = ShoppingList(
+  id: 'list-id',
+  householdId: 'home',
+  name: 'Súper',
+  color: ListColor.pink,
+  restocks: true,
+);
+
+class _ListRepository implements ListRepository {
+  @override
+  Stream<List<ShoppingList>> watchLists() => Stream.value(const [_superList]);
+
+  @override
+  Future<String?> openListId() async => null;
+
+  @override
+  Future<void> saveOpenListId(String id) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      super.noSuchMethod(invocation);
+}
 
 class _Placements implements StickerPlacementRepository {
   _Placements(this.saved);
@@ -40,13 +66,13 @@ class _Groceries implements GroceryRepository {
   Future<void> markEmpty(String id) async {}
 
   @override
-  Stream<List<Product>> watchProducts() => const Stream.empty();
+  Stream<List<Product>> watchProducts(String listId) => const Stream.empty();
 
   @override
-  Stream<List<Product>> watchShoppingList() => const Stream.empty();
+  Stream<List<Product>> watchHouseholdProducts() => const Stream.empty();
 
   @override
-  Future<Product> addProduct(String name, int lastsDays,
+  Future<Product> addProduct(String listId, String name, int lastsDays,
           {Uint8List? stickerSvg}) =>
       throw UnimplementedError();
 
@@ -89,8 +115,9 @@ Future<(_Placements, _Groceries)> _pumpPage(
       overrides: [
         groceryRepositoryProvider.overrideWithValue(groceries),
         stickerPlacementRepositoryProvider.overrideWithValue(placements),
+        listRepositoryProvider.overrideWithValue(_ListRepository()),
         productsProvider.overrideWith(
-          (ref) => Stream.value(products ?? saved.keys.map(_product).toList()),
+          (ref, _) => Stream.value(products ?? saved.keys.map(_product).toList()),
         ),
         currentHouseholdProvider.overrideWith(
           (ref) async => const Household(id: 'home', name: 'Casa'),
@@ -283,7 +310,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Listo'), findsOneWidget);
-    expect(find.byType(StickerHandleButton), findsNWidgets(2));
+    final handles = find.byType(StickerHandleButton);
+    expect(handles, findsNWidgets(2));
+    for (var i = 0; i < 2; i++) {
+      final handle = tester.getCenter(handles.at(i));
+      expect((handle - _stickerCenter(tester, 'Pan')).distance, lessThan(80));
+    }
   });
 
   testWidgets('the back button leaves arranging before leaving the app',
@@ -310,6 +342,19 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.getTopLeft(_tile('Leche')).dy, lessThan(before - 100));
+
+    await tester.dragFrom(const Offset(300, 300), const Offset(0, 300));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(_tile('Leche')).dy, before);
+
+    final far = tester.getTopLeft(_tile('Lejos'));
+    // Down and back up: at the top, the board could only scroll with the second.
+    for (final (dy, moved) in [(150.0, 150), (-100.0, 50)]) {
+      await tester.dragFrom(_stickerCenter(tester, 'Leche'), Offset(0, dy));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(_tile('Leche')).dy, closeTo(before + moved, 1));
+      expect(tester.getTopLeft(_tile('Lejos')), far);
+    }
   });
 
   testWidgets('a mouse scrolls by dragging the background or the scrollbar',

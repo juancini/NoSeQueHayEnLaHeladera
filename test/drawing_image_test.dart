@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/sticker_svg.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/entities/sticker_drawing.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/pages/draw_product_image_page.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/widgets/sticker_painter.dart';
 
 final _canvas = find.byKey(const ValueKey('sticker-canvas'));
 
@@ -57,6 +58,17 @@ Future<void> _drawOpenSquare(WidgetTester tester) async {
   await gesture.up();
   await tester.pump();
 }
+
+int _shapesOnCanvas(WidgetTester tester) => tester
+    .widgetList<CustomPaint>(
+      find.descendant(of: _canvas, matching: find.byType(CustomPaint)),
+    )
+    .map((paint) => paint.painter)
+    .whereType<StickerPainter>()
+    .single
+    .drawing
+    .shapes
+    .length;
 
 Future<void> _use(WidgetTester tester) async {
   await tester.tap(find.text('Usar dibujo'));
@@ -110,6 +122,7 @@ void main() {
     await tester.pump();
     await tester.tapAt(tester.getCenter(_canvas));
     await tester.pump();
+    expect(_shapesOnCanvas(tester), 0);
     await tester.tap(find.byTooltip('Deshacer'));
     await tester.pump();
     await _use(tester);
@@ -121,17 +134,19 @@ void main() {
     final result = await _open(tester);
     await _drawOpenSquare(tester);
     await _drawOpenSquare(tester);
+    expect(_shapesOnCanvas(tester), 2);
 
-    await tester.tap(find.byTooltip('Limpiar'));
-    await tester.pump();
-    await tester.tap(find.byTooltip('Deshacer'));
-    await tester.pump();
-    await tester.tap(find.byTooltip('Deshacer'));
-    await tester.pump();
-    await tester.tap(find.byTooltip('Deshacer'));
-    await tester.pump();
-    await tester.tap(find.byTooltip('Rehacer'));
-    await tester.pump();
+    for (final (button, shapes) in [
+      ('Limpiar', 0),
+      ('Deshacer', 2),
+      ('Deshacer', 1),
+      ('Deshacer', 0),
+      ('Rehacer', 1),
+    ]) {
+      await tester.tap(find.byTooltip(button));
+      await tester.pump();
+      expect(_shapesOnCanvas(tester), shapes, reason: button);
+    }
     await _use(tester);
 
     expect(result.drawing.shapes, hasLength(1));
@@ -159,7 +174,8 @@ void main() {
   testWidgets('drawing does not scroll the page on a short screen',
       (tester) async {
     await _open(tester);
-    tester.view.physicalSize = const Size(400, 500);
+    // Part of the canvas is below the fold, but not where this draws.
+    tester.view.physicalSize = const Size(400, 650);
     await tester.pumpAndSettle();
     final before = tester.getTopLeft(_canvas);
 
@@ -167,6 +183,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.getTopLeft(_canvas), before);
+    expect(_shapesOnCanvas(tester), 1);
+
+    // Beside the canvas the same drag does scroll, so it was the canvas.
+    await tester.dragFrom(before + const Offset(-20, 60), const Offset(0, -50));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(_canvas).dy, lessThan(before.dy - 20));
   });
 
   testWidgets('editing keeps the existing shapes and cannot end up empty',

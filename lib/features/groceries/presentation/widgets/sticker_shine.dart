@@ -49,6 +49,7 @@ final stickerSurfaceProvider =
       created.dispose();
       return null;
     }
+    ref.keepAlive();
     return surface = created;
   },
 );

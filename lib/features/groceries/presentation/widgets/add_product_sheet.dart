@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../lists/domain/entities/shopping_list.dart';
 import '../../data/sticker_svg.dart';
 import '../../domain/entities/sticker_drawing.dart';
 import '../pages/draw_product_image_page.dart';
@@ -11,7 +12,9 @@ import 'sticker_effects_overlay.dart';
 import 'sticker_painter.dart';
 
 class AddProductSheet extends ConsumerStatefulWidget {
-  const AddProductSheet({super.key});
+  const AddProductSheet({required this.list, super.key});
+
+  final ShoppingList list;
 
   @override
   ConsumerState<AddProductSheet> createState() => _AddProductSheetState();
@@ -44,6 +47,7 @@ class _AddProductSheetState extends ConsumerState<AddProductSheet> {
     setState(() => _saving = true);
     try {
       await ref.read(groceryRepositoryProvider).addProduct(
+            widget.list.id,
             _nameController.text,
             _days!,
             stickerSvg: _stickerSvg,
@@ -101,38 +105,41 @@ class _AddProductSheetState extends ConsumerState<AddProductSheet> {
                     value == null || value.trim().isEmpty ? 'Escribí un nombre' : null,
                 onFieldSubmitted: (_) => _save(),
               ),
-              const SizedBox(height: 20),
-              Text('¿Cuántos días suele durar?', style: Theme.of(context).textTheme.titleSmall),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final days in _suggestions)
+              // What is bought once doesn't run out.
+              if (widget.list.restocks) ...[
+                const SizedBox(height: 20),
+                Text('¿Cuántos días suele durar?', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final days in _suggestions)
+                      ChoiceChip(
+                        label: Text(days == 7 ? '1 semana' : '$days días'),
+                        selected: _selectedDays == days,
+                        onSelected: (_) => setState(() => _selectedDays = days),
+                      ),
                     ChoiceChip(
-                      label: Text(days == 7 ? '1 semana' : '$days días'),
-                      selected: _selectedDays == days,
-                      onSelected: (_) => setState(() => _selectedDays = days),
+                      label: const Text('Otro'),
+                      selected: _selectedDays == null,
+                      onSelected: (_) => setState(() => _selectedDays = null),
                     ),
-                  ChoiceChip(
-                    label: const Text('Otro'),
-                    selected: _selectedDays == null,
-                    onSelected: (_) => setState(() => _selectedDays = null),
+                  ],
+                ),
+                if (_selectedDays == null) ...[
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _customDaysController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Días'),
+                    validator: (_) {
+                      if (_selectedDays != null) return null;
+                      final days = _days;
+                      return days == null || days < 1 ? 'Ingresá al menos 1 día' : null;
+                    },
                   ),
                 ],
-              ),
-              if (_selectedDays == null) ...[
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _customDaysController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Días'),
-                  validator: (_) {
-                    if (_selectedDays != null) return null;
-                    final days = _days;
-                    return days == null || days < 1 ? 'Ingresá al menos 1 día' : null;
-                  },
-                ),
               ],
               const SizedBox(height: 16),
               OutlinedButton.icon(

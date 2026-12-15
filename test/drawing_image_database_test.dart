@@ -39,6 +39,12 @@ void main() {
         version: 1,
         onCreate: (db, _) async {
           await db.execute(
+            'CREATE TABLE household (id TEXT PRIMARY KEY, name TEXT NOT NULL)',
+          );
+          await db.execute(
+            'CREATE TABLE local_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+          );
+          await db.execute(
             'CREATE TABLE product ('
             'id TEXT PRIMARY KEY, household_id TEXT, name TEXT NOT NULL, '
             'lasts_days INTEGER NOT NULL, last_bought_at INTEGER, '
@@ -81,6 +87,10 @@ void main() {
       databasePath: '${temporaryDirectory.path}/placements.sqlite',
     );
     addTearDown(database.close);
+    // Without anything to share, sync would send nothing anyway.
+    await _insertHousehold(database);
+    await _insertProduct(database, 'milk', null);
+    await database.writeLocalState('seq_counter', '1');
     var notified = false;
     final subscription = database.changes.listen((_) => notified = true);
     addTearDown(subscription.cancel);
@@ -97,7 +107,9 @@ void main() {
 
     expect(await repository.load(), {'milk': milk, 'bread': bread});
     expect(notified, isFalse);
-    expect((await SyncDataStore(database).snapshotAfter(0)).changes, isEmpty);
+    final sent = (await SyncDataStore(database).snapshotAfter(0)).changes;
+    expect(sent.map((change) => change['table']), ['product']);
+    expect(jsonEncode(sent), isNot(contains('12.5')));
   });
 
   test('local soft-deletion keeps shared image until last active reference',
@@ -108,7 +120,7 @@ void main() {
       databasePath: '${temporaryDirectory.path}/shared.sqlite',
     );
     addTearDown(database.close);
-    await database.database.insert('household', {'id': 'home', 'name': 'Casa'});
+    await _insertHousehold(database);
     await _insertProduct(database, 'one', imageSrc);
     await _insertProduct(database, 'two', imageSrc);
     final repository = SqliteGroceryRepository(database, imageStorage: storage);
@@ -138,7 +150,7 @@ void main() {
       databasePath: '${temporaryDirectory.path}/sync.sqlite',
     );
     addTearDown(database.close);
-    await database.database.insert('household', {'id': 'home', 'name': 'Casa'});
+    await _insertHousehold(database);
     await database.writeLocalState('seq_counter', '1');
     await _insertProduct(database, 'milk', imageSrc);
     final store = SyncDataStore(database, imageStorage: storage);
@@ -154,7 +166,7 @@ void main() {
             'table': 'product',
             'row': {
               'id': 'milk',
-              'household_id': 'home',
+              'list_id': 'list',
               'name': 'Leche',
               'lasts_days': 5,
               'last_bought_at': null,
@@ -183,7 +195,7 @@ void main() {
       databasePath: '${temporaryDirectory.path}/change.sqlite',
     );
     addTearDown(database.close);
-    await database.database.insert('household', {'id': 'home', 'name': 'Casa'});
+    await _insertHousehold(database);
     await _insertProduct(database, 'milk', oldSrc);
     final future = DateTime.now()
         .add(const Duration(hours: 1))
@@ -213,7 +225,7 @@ void main() {
       databasePath: '${temporaryDirectory.path}/incoming.sqlite',
     );
     addTearDown(database.close);
-    await database.database.insert('household', {'id': 'home', 'name': 'Casa'});
+    await _insertHousehold(database);
     await _insertProduct(database, 'milk', oldSrc);
     final local = (await database.database.query('product')).single;
 
@@ -245,7 +257,7 @@ void main() {
       databasePath: '${temporaryDirectory.path}/snapshot.sqlite',
     );
     addTearDown(database.close);
-    await database.database.insert('household', {'id': 'home', 'name': 'Casa'});
+    await _insertHousehold(database);
     await _insertProduct(database, 'milk', null);
     await database.writeLocalState('seq_counter', '1');
 
@@ -264,6 +276,20 @@ final _svg = utf8.encode('<svg></svg>');
 DrawingImageStorage _storage(Directory directory) =>
     DrawingImageStorage(documentsDirectory: () async => directory);
 
+Future<void> _insertHousehold(AppDatabase database) async {
+  await database.database.insert('household', {'id': 'home', 'name': 'Casa'});
+  await database.database.insert('list', {
+    'id': 'list',
+    'household_id': 'home',
+    'name': 'Súper',
+    'color': 'pink',
+    'restocks': 1,
+    'created_at': 0,
+    'updated_at': 0,
+    'seq': 0,
+  });
+}
+
 Future<void> _insertProduct(
   AppDatabase database,
   String id,
@@ -271,7 +297,7 @@ Future<void> _insertProduct(
 ) async {
   await database.database.insert('product', {
     'id': id,
-    'household_id': 'home',
+    'list_id': 'list',
     'name': 'Leche',
     'lasts_days': 5,
     'last_bought_at': null,

@@ -9,7 +9,8 @@ class SyncMergeEngine {
     final sticker = _stickerWins(local, incoming) ? local : incoming;
     return {
       'id': local['id'],
-      'household_id': local['household_id'] ?? incoming['household_id'],
+      // Products don't move between lists.
+      'list_id': local['list_id'],
       'name': winner['name'],
       'lasts_days': winner['lasts_days'],
       'last_bought_at': _maxTimestamp(
@@ -27,6 +28,13 @@ class SyncMergeEngine {
       'image_updated_at': sticker['image_updated_at'],
     };
   }
+
+  /// Whether [incoming] was written after the row it would replace.
+  static bool isNewer(
+    Map<String, Object?> incoming, {
+    required Map<String, Object?> than,
+  }) =>
+      !_metadataWins(than, incoming);
 
   static bool _metadataWins(
     Map<String, Object?> local,

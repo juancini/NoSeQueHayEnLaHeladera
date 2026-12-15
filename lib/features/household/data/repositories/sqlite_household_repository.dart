@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:heladera_sync/heladera_sync.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
@@ -24,48 +25,8 @@ class SqliteHouseholdRepository implements HouseholdRepository {
       throw ArgumentError('El nombre del hogar y el nombre de la persona son obligatorios');
     }
     final household = Household(id: _uuid.v4(), name: householdName);
-    final memberId = _uuid.v4();
-    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
     final secret = List<int>.generate(32, (_) => Random.secure().nextInt(256));
-    await _appDatabase.database.transaction((transaction) async {
-      await transaction.delete('member');
-      await transaction.delete('household');
-      await transaction.insert('household', {'id': household.id, 'name': household.name});
-      final localProducts = await transaction.query(
-        'product',
-        columns: ['id'],
-        where: 'household_id IS NULL',
-      );
-      for (final product in localProducts) {
-        final productSequence = await _appDatabase.nextSequence(transaction);
-        await transaction.update(
-          'product',
-          {'household_id': household.id, 'seq': productSequence},
-          where: 'id = ?',
-          whereArgs: [product['id']],
-        );
-      }
-      final sequence = await _appDatabase.nextSequence(transaction);
-      await transaction.insert('member', {
-        'id': memberId,
-        'household_id': household.id,
-        'name': memberName,
-        'updated_at': now,
-        'deleted_at': null,
-        'seq': sequence,
-      });
-      await transaction.insert(
-        'local_state',
-        {'key': 'household_secret', 'value': base64UrlEncode(secret)},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-      await transaction.insert(
-        'local_state',
-        {'key': 'member_id', 'value': memberId},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-    });
-    _appDatabase.notifyChanged();
+    await _enter(household, memberName, base64UrlEncode(secret));
     return household;
   }
 
@@ -94,51 +55,105 @@ class SqliteHouseholdRepository implements HouseholdRepository {
     final memberName = myName.trim();
     if (memberName.isEmpty) throw ArgumentError('El nombre no puede estar vacío');
     final invite = HouseholdInvite.fromPayload(payload);
-    final household = Household(
-      id: invite.householdId,
-      name: invite.householdName,
+    await _enter(
+      Household(id: invite.householdId, name: invite.householdName),
+      memberName,
+      invite.secret,
     );
+  }
+
+  /// Makes [household] the current one. Nothing on this phone becomes part of
+  /// it except its first list, which starts empty.
+  Future<void> _enter(
+    Household household,
+    String memberName,
+    String secret,
+  ) async {
     final memberId = _uuid.v4();
-    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
     await _appDatabase.database.transaction((transaction) async {
+      await _keepListsAsPrivate(transaction);
       await transaction.delete('member');
       await transaction.delete('household');
-      await transaction.insert('household', {'id': household.id, 'name': household.name});
-      final localProducts = await transaction.query(
-        'product',
-        columns: ['id'],
-        where: 'household_id IS NULL',
+      await transaction.insert(
+        'household',
+        {'id': household.id, 'name': household.name},
       );
-      final sequence = await _appDatabase.nextSequence(transaction);
+      await transaction.insert(
+        'list',
+        firstListOf(
+          household.id,
+          sequence: await _appDatabase.nextSequence(transaction),
+        ),
+      );
       await transaction.insert('member', {
         'id': memberId,
         'household_id': household.id,
         'name': memberName,
-        'updated_at': now,
+        'updated_at': DateTime.now().toUtc().millisecondsSinceEpoch,
         'deleted_at': null,
-        'seq': sequence,
+        'seq': await _appDatabase.nextSequence(transaction),
       });
-      for (final entry in [
-        MapEntry('household_secret', invite.secret),
-        MapEntry('member_id', memberId),
-      ]) {
+      for (final entry in {
+        'household_secret': secret,
+        'member_id': memberId,
+      }.entries) {
         await transaction.insert(
           'local_state',
           {'key': entry.key, 'value': entry.value},
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
-      for (final product in localProducts) {
-        final productSequence = await _appDatabase.nextSequence(transaction);
-        await transaction.update(
-          'product',
-          {'household_id': household.id, 'seq': productSequence},
-          where: 'id = ?',
-          whereArgs: [product['id']],
-        );
-      }
     });
     _appDatabase.notifyChanged();
+  }
+
+  /// Leaving a household keeps what its lists had, as private copies.
+  ///
+  /// They get new ids. With the old ones, coming back to that household would
+  /// mix what was added to the copies in the meantime with its lists.
+  Future<void> _keepListsAsPrivate(Transaction transaction) async {
+    final lists =
+        await transaction.query('list', where: 'household_id IS NOT NULL');
+    for (final list in lists) {
+      final products = await transaction.query(
+        'product',
+        columns: ['id'],
+        where: 'list_id = ? AND deleted_at IS NULL',
+        whereArgs: [list['id']],
+      );
+      if (list['deleted_at'] == null && products.isNotEmpty) {
+        final copyId = _uuid.v4();
+        await transaction.insert('list', {
+          ...list,
+          'id': copyId,
+          'household_id': null,
+          // After the first list of the new household.
+          'created_at': max(1, list['created_at']! as int),
+        });
+        for (final product in products) {
+          final productId = _uuid.v4();
+          await transaction.update(
+            'product',
+            {'id': productId, 'list_id': copyId},
+            where: 'id = ?',
+            whereArgs: [product['id']],
+          );
+          await transaction.update(
+            'sticker_placement',
+            {'product_id': productId},
+            where: 'product_id = ?',
+            whereArgs: [product['id']],
+          );
+        }
+      }
+      await transaction.delete(
+        'product',
+        where: 'list_id = ?',
+        whereArgs: [list['id']],
+      );
+      await transaction
+          .delete('list', where: 'id = ?', whereArgs: [list['id']]);
+    }
   }
 
   @override

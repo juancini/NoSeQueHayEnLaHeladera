@@ -10,6 +10,7 @@ class Product {
     this.lastEmptiedAt,
     this.deletedAt,
     this.imageSrc,
+    this.restocks = true,
   });
 
   final String id;
@@ -23,6 +24,9 @@ class Product {
   final int sequence;
   final String lastWriterMemberId;
 
+  /// Whether it runs out again some days after buying it, as its list says.
+  final bool restocks;
+
   bool get needsBuying {
     return needsBuyingAt(DateTime.now().toUtc());
   }
@@ -31,8 +35,9 @@ class Product {
     final boughtAt = lastBoughtAt;
     return boughtAt == null ||
         (lastEmptiedAt != null && lastEmptiedAt! > boughtAt) ||
-        time.toUtc().millisecondsSinceEpoch >=
-            boughtAt + lastsDays * Duration.millisecondsPerDay;
+        (restocks &&
+            time.toUtc().millisecondsSinceEpoch >=
+                boughtAt + lastsDays * Duration.millisecondsPerDay);
   }
 
   factory Product.fromMap(Map<String, Object?> row) => Product(
@@ -47,5 +52,6 @@ class Product {
         sequence: row['seq']! as int,
         lastWriterMemberId:
             row['last_writer_member_id'] as String? ?? '',
+        restocks: row['restocks'] != 0,
       );
 }

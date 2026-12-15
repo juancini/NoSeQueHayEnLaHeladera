@@ -19,23 +19,28 @@ import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/member.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/repositories/household_repository.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shopping_list.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/repositories/list_repository.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/presentation/providers/list_providers.dart';
 
 class _GroceryRepository implements GroceryRepository {
   String? updatedProductId;
   String? updatedName;
+  int? updatedLastsDays;
+  String? deletedProductId;
   String? boughtProductId;
   String? emptiedProductId;
   String? restickeredProductId;
   Uint8List? stickerSvg;
 
   @override
-  Stream<List<Product>> watchProducts() => Stream.value(const []);
+  Stream<List<Product>> watchProducts(String listId) => Stream.value(const []);
 
   @override
-  Stream<List<Product>> watchShoppingList() => Stream.value(const []);
+  Stream<List<Product>> watchHouseholdProducts() => Stream.value(const []);
 
   @override
-  Future<Product> addProduct(String name, int lastsDays,
+  Future<Product> addProduct(String listId, String name, int lastsDays,
           {Uint8List? stickerSvg}) =>
       throw UnimplementedError();
 
@@ -43,6 +48,7 @@ class _GroceryRepository implements GroceryRepository {
   Future<void> updateProduct(String id, {String? name, int? lastsDays}) async {
     updatedProductId = id;
     updatedName = name;
+    updatedLastsDays = lastsDays;
   }
 
   @override
@@ -62,7 +68,36 @@ class _GroceryRepository implements GroceryRepository {
   }
 
   @override
-  Future<void> deleteProduct(String id) => throw UnimplementedError();
+  Future<void> deleteProduct(String id) async {
+    deletedProductId = id;
+  }
+}
+
+const _superList = ShoppingList(
+  id: 'list-id',
+  householdId: 'home',
+  name: 'Súper',
+  color: ListColor.pink,
+  restocks: true,
+);
+
+class _ListRepository implements ListRepository {
+  _ListRepository([this.lists = const [_superList]]);
+
+  final List<ShoppingList> lists;
+
+  @override
+  Stream<List<ShoppingList>> watchLists() => Stream.value(lists);
+
+  @override
+  Future<String?> openListId() async => null;
+
+  @override
+  Future<void> saveOpenListId(String id) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      super.noSuchMethod(invocation);
 }
 
 /// A product tile on its own, sized like on the board.
@@ -90,6 +125,20 @@ class _ProductTileHost extends StatelessWidget {
     );
   }
 }
+
+Future<void> _pumpTile(
+  WidgetTester tester,
+  _GroceryRepository repository,
+  Product product,
+) =>
+    tester.pumpWidget(
+      ProviderScope(
+        overrides: [groceryRepositoryProvider.overrideWithValue(repository)],
+        child: MaterialApp(
+          home: Scaffold(body: Center(child: _ProductTileHost(product))),
+        ),
+      ),
+    );
 
 class _PlacementRepository implements StickerPlacementRepository {
   @override
@@ -119,13 +168,14 @@ class _HouseholdRepository implements HouseholdRepository {
 }
 
 void main() {
-  testWidgets('requires a household before opening the add-product form',
+  testWidgets('without lists, adding a product leads to the household',
       (tester) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           groceryRepositoryProvider.overrideWithValue(_GroceryRepository()),
           householdRepositoryProvider.overrideWithValue(_HouseholdRepository()),
+          listRepositoryProvider.overrideWithValue(_ListRepository(const [])),
         ],
         child: const MaterialApp(home: GroceryPage()),
       ),
@@ -233,43 +283,73 @@ void main() {
     expect(StickerSvg.decode(repository.stickerSvg!).shapes, hasLength(1));
   });
 
-  testWidgets('a short tap marks a product as bought', (tester) async {
-    final repository = _GroceryRepository();
-    const product = Product(
-      id: 'milk-id',
-      name: 'Leche',
-      lastsDays: 5,
-      updatedAt: 0,
-      sequence: 0,
-      lastWriterMemberId: '',
-    );
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          groceryRepositoryProvider.overrideWithValue(repository),
-        ],
-        child: const MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: _ProductTileHost(product),
-            ),
-          ),
+  testWidgets('a short tap switches between bought and empty', (tester) async {
+    Future<_GroceryRepository> tap({required int? lastBoughtAt}) async {
+      final repository = _GroceryRepository();
+      await tester.pumpWidget(const SizedBox());
+      await _pumpTile(
+        tester,
+        repository,
+        Product(
+          id: 'milk-id',
+          name: 'Leche',
+          lastsDays: 5,
+          lastBoughtAt: lastBoughtAt,
+          updatedAt: 0,
+          sequence: 0,
+          lastWriterMemberId: '',
         ),
+      );
+      await tester.tap(find.byType(ProductTile));
+      await tester.pump();
+      return repository;
+    }
+
+    final missing = await tap(lastBoughtAt: null);
+    expect(missing.boughtProductId, 'milk-id');
+    expect(missing.emptiedProductId, isNull);
+
+    final available =
+        await tap(lastBoughtAt: DateTime.now().millisecondsSinceEpoch);
+    expect(available.boughtProductId, isNull);
+    expect(available.emptiedProductId, 'milk-id');
+  });
+
+  testWidgets('its menu changes the duration and deletes', (tester) async {
+    final repository = _GroceryRepository();
+    await _pumpTile(
+      tester,
+      repository,
+      const Product(
+        id: 'milk-id',
+        name: 'Leche',
+        lastsDays: 5,
+        updatedAt: 0,
+        sequence: 0,
+        lastWriterMemberId: '',
       ),
     );
+    Future<void> choose(String action) async {
+      await tester.longPress(find.byType(ProductTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+    }
 
-    await tester.tap(find.byType(ProductTile));
-    await tester.pump();
+    await choose('Cambiar duración');
+    await tester.enterText(find.byType(TextFormField), '0');
+    await tester.tap(find.text('Guardar'));
+    await tester.pumpAndSettle();
+    expect(repository.updatedProductId, isNull);
+    await tester.enterText(find.byType(TextFormField), '12');
+    await tester.tap(find.text('Guardar'));
+    await tester.pumpAndSettle();
+    expect(repository.updatedProductId, 'milk-id');
+    expect(repository.updatedLastsDays, 12);
+    expect(repository.deletedProductId, isNull);
 
-    expect(
-        find.descendant(
-          of: find.byType(ProductTile),
-          matching: find.byType(Card),
-        ),
-        findsNothing);
-    expect(repository.boughtProductId, 'milk-id');
-    expect(repository.emptiedProductId, isNull);
+    await choose('Eliminar');
+    expect(repository.deletedProductId, 'milk-id');
   });
 
   testWidgets('new products fill a scrollable board in four columns',
@@ -293,7 +373,8 @@ void main() {
           householdRepositoryProvider.overrideWithValue(_HouseholdRepository()),
           stickerPlacementRepositoryProvider
               .overrideWithValue(_PlacementRepository()),
-          productsProvider.overrideWith((ref) => Stream.value(products)),
+          listRepositoryProvider.overrideWithValue(_ListRepository()),
+          productsProvider.overrideWith((ref, _) => Stream.value(products)),
         ],
         child: const MaterialApp(home: GroceryPage()),
       ),
@@ -326,8 +407,9 @@ void main() {
           groceryRepositoryProvider.overrideWithValue(_GroceryRepository()),
           stickerPlacementRepositoryProvider
               .overrideWithValue(_PlacementRepository()),
+          listRepositoryProvider.overrideWithValue(_ListRepository()),
           productsProvider.overrideWith(
-            (ref) => Stream.value(const [
+            (ref, _) => Stream.value(const [
               Product(
                 id: 'milk-id',
                 name: 'Leche',

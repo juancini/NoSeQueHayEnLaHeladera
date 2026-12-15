@@ -1,0 +1,47 @@
+import 'dart:io';
+
+import 'package:heladera_server/heladera_server.dart';
+import 'package:path/path.dart' as path;
+import 'package:shelf/shelf_io.dart' as shelf_io;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// The shortest setup code worth having.
+const _minSetupCode = 16;
+
+Future<void> main() async {
+  final environment = Platform.environment;
+  final data = Directory(environment['HELADERA_DATA'] ?? 'data');
+  final port = int.parse(environment['PORT'] ?? '8080');
+  final setupCode = environment['HELADERA_SETUP_CODE'];
+  if (setupCode != null && setupCode.length < _minSetupCode) {
+    stderr.writeln(
+      'HELADERA_SETUP_CODE tiene que tener al menos $_minSetupCode caracteres.',
+    );
+    exit(64);
+  }
+
+  await data.create(recursive: true);
+  sqfliteFfiInit();
+  final registry = await Registry.open(
+    databaseFactoryFfi,
+    path.join(data.absolute.path, 'central.sqlite'),
+  );
+  final server = await shelf_io.serve(
+    HeladeraServer(registry, setupCode: setupCode).call,
+    InternetAddress.anyIPv4,
+    port,
+  );
+  stdout.writeln('Escuchando en el puerto ${server.port}');
+  if (setupCode == null) {
+    stdout.writeln('Sin HELADERA_SETUP_CODE nadie puede crear hogares.');
+  }
+
+  // Ctrl+C here, and what a container gets when it has to stop.
+  await Future.any([
+    ProcessSignal.sigint.watch().first,
+    ProcessSignal.sigterm.watch().first,
+  ]);
+  await server.close();
+  await registry.close();
+  exit(0);
+}

@@ -125,28 +125,50 @@ void main() {
   });
 
   test('collisions follow the outline, not the rectangle around it', () {
-    final lower = PlacedSticker(
-      _triangle(),
-      const StickerPlacement(position: Offset(200, 200), rotation: pi),
-    );
-    // Both triangles face each other along their long sides.
-    final upper = PlacedSticker(
-      _triangle(),
-      const StickerPlacement(position: Offset(182, 160)),
+    const left = StickerPlacement(position: Offset(180, 200));
+    const right = StickerPlacement(position: Offset(233, 200), rotation: pi);
+    // Their long sides face each other, so they fit closer than two squares.
+    final triangle = PlacedSticker(_triangle(), left);
+    final turned = PlacedSticker(_triangle(), right);
+    expect(triangle.bounds.overlaps(turned.bounds), isTrue);
+    _expectApart([triangle, turned]);
+    expect(StickerBoardLayout.isFree(triangle, [turned]), isTrue);
+    expect(
+      StickerBoardLayout.arrange(
+        {'left': _triangle(), 'right': _triangle()},
+        const {'left': left, 'right': right},
+      ).values.map((sticker) => sticker.placement),
+      [left, right],
     );
 
-    expect(upper.outline.length, 3);
-    final outlines = Path.combine(
-      PathOperation.intersect,
-      Path()..addPolygon(upper.outline, true),
-      Path()..addPolygon(lower.outline, true),
+    // In the same places, squares as wide as them don't.
+    final square = _body(label: 30);
+    expect(
+      StickerBoardLayout.isFree(
+        PlacedSticker(square, left),
+        [PlacedSticker(square, right)],
+      ),
+      isFalse,
     );
-    expect(outlines.getBounds().isEmpty, isTrue);
-    expect(upper.bounds.overlaps(lower.bounds), isTrue);
-    expect(upper.contains(upper.placement.position + const Offset(30, 30)),
-        isFalse);
-    expect(upper.contains(upper.placement.position - const Offset(20, 20)),
-        isTrue);
+    // Nor do the triangles once they are too close.
+    expect(
+      StickerBoardLayout.isFree(
+        triangle,
+        [turned.shift(const Offset(-60, 0))],
+      ),
+      isFalse,
+    );
+  });
+
+  test('a touch follows the outline too', () {
+    final triangle = PlacedSticker(
+      _triangle(),
+      const StickerPlacement(position: Offset(200, 200)),
+    );
+    expect(triangle.contains(const Offset(180, 180)), isTrue);
+    // Inside the rectangle around it, but past its long side.
+    expect(triangle.contains(const Offset(230, 230)), isFalse);
+    expect(triangle.contains(triangle.label.center), isTrue);
   });
 
   test('the name stays below the sticker however it is turned', () {

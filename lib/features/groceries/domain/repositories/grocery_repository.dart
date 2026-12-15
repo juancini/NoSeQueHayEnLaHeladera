@@ -3,9 +3,12 @@ import 'dart:typed_data';
 import '../entities/product.dart';
 
 abstract interface class GroceryRepository {
-  Stream<List<Product>> watchProducts();
-  Stream<List<Product>> watchShoppingList();
+  Stream<List<Product>> watchProducts(String listId);
+
+  /// Products of every list shared with the household.
+  Stream<List<Product>> watchHouseholdProducts();
   Future<Product> addProduct(
+    String listId,
     String name,
     int lastsDays, {
     Uint8List? stickerSvg,

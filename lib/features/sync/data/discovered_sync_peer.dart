@@ -13,7 +13,7 @@ class DiscoveredSyncPeer {
 
   /// Older versions can't sync, but recognizing them lets the app tell people
   /// to update both phones instead of silently ignoring the peer.
-  static const _knownVersions = {'1', '2', '3'};
+  static const _knownVersions = {'1', '2', '3', '4'};
 
   final String memberId;
   final List<Uri> endpoints;

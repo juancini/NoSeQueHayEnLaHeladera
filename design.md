@@ -18,8 +18,8 @@ An app that remembers for you what needs to be bought for the house!
 ### Home screen
 
 - Show products as stickers placed freely on a board that scrolls vertically.
-  The board is a notebook page taped to the background. Its lines and holes scroll
-  with the stickers, and the tape and outline don't.
+  The board is a notebook page with a tab for each list. Its lines and holes scroll
+  with the stickers.
   Each one has its name below, always upright. Do not draw a card or square
   background around them. Use a placeholder icon when there is no saved image.
 - Stickers and names never overlap each other. Collisions use a convex outline
@@ -186,7 +186,8 @@ CREATE TABLE member (
  
 CREATE TABLE product (
   id               TEXT PRIMARY KEY,
-  household_id     TEXT REFERENCES household(id), -- nullable for existing local rows; new products require a household
+  list_id          TEXT,                    -- the list says who sees the product
+  household_id     TEXT,                    -- unused since v6
   name             TEXT NOT NULL,
   lasts_days       INTEGER NOT NULL,
   last_bought_at   INTEGER,                 -- NULL = never bought
@@ -205,6 +206,19 @@ CREATE TABLE peer (
   push_cursor  INTEGER NOT NULL DEFAULT 0   -- highest of MY seq I have sent them
 );
  
+CREATE TABLE list (
+  id            TEXT PRIMARY KEY,
+  household_id  TEXT,                       -- NULL = private to this phone
+  name          TEXT NOT NULL,
+  color         TEXT NOT NULL,              -- of the paper: pink, mint, blue…
+  restocks      INTEGER NOT NULL,           -- 0 = its products are bought once
+  created_at    INTEGER NOT NULL,           -- order of the tabs
+  updated_at    INTEGER NOT NULL,
+  deleted_at    INTEGER,
+  seq           INTEGER NOT NULL,
+  last_writer_member_id TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE sticker_placement (
   product_id   TEXT PRIMARY KEY,            -- no foreign key: sync replaces product rows
   x            REAL NOT NULL,               -- center, in board units (board width = 400)
@@ -219,11 +233,13 @@ CREATE TABLE local_state (
 );
 ```
 
-Existing unassigned local products are assigned to a household when one is
-created or joined. New products can only be added after a household exists.
+A product belongs to a list, and the list says who sees it: its household, or
+only this phone when it has none. See [Lists](#15-lists).
 Schema version 2 adds nullable `product.image_src`; version 1 installs are
 migrated in place. Schema version 4 adds nullable `product.image_updated_at`.
-Version 5 adds the local `sticker_placement` table.
+Version 5 adds the local `sticker_placement` table. Version 6 adds `list` and
+`product.list_id`, and moves the household's products to its first list and any
+others to a private one.
 Sticker files live under the app documents directory in `drawings/`, named by
 their SHA-256: SVG for stickers, PNG for drawings made by earlier versions.
 Product rows store only the relative path.
@@ -266,7 +282,7 @@ There is no `in_fridge` column. It's computed when displaying:
 needs_buying(p) =
      p.last_bought_at IS NULL
   OR p.last_emptied_at > p.last_bought_at
-  OR now >= p.last_bought_at + p.lasts_days * 1 day
+  OR (p.list.restocks AND now >= p.last_bought_at + p.lasts_days * 1 day)
 ```
  
 - Tap **Bought** → `last_bought_at = now`. That is later than any earlier `last_emptied_at`, so the product is no longer missing.
@@ -286,6 +302,8 @@ Merging is per row, when an incoming row `r` meets a local row `l` with the same
 | `last_bought_at` | `max(l, r)` (NULL counts as smallest) |
 | `last_emptied_at` | `max(l, r)` |
 | `name`, `lasts_days`, `deleted_at` | take the whole group from the row with the greater `updated_at`; tie-break by the greater `member_id` of the last writer |
+| whole `list` row | take it from the row with the greater `updated_at`; tie-break by the greater `last_writer_member_id` |
+| `product.list_id` | never changes |
 | `image_src`, `image_updated_at` | take both from the row with the greater `image_updated_at` (NULL counts as 0); tie-break by the greater `image_src`. A row without an image never replaces one that has it |
  
 Consequences:
@@ -314,7 +332,7 @@ sequenceDiagram
   Note over A,B: Discovery gives a route, not proof of identity#59; no list rows are sent yet
   A->>B: POST /sync/verify + timestamped HMAC + random nonce
   B->>B: Validate HMAC, timestamp, household and request identity
-  B-->>A: Signed member ID, household hash, version 3 and echoed nonce
+  B-->>A: Signed member ID, household hash, version 4 and echoed nonce
   A->>A: Validate signature, nonce and advertised member ID
   A->>A: Read cursors and select bounded outgoing changes
   A->>B: POST /sync/manifest {cursors, changes, available hashes}
@@ -347,10 +365,10 @@ Each phone runs the same two network roles at once:
 mDNS/DNS-SD is local-network service discovery: it lets a device ask which
 nearby devices offer a named service and resolves those services to reachable
 addresses and a port. It avoids guessing or scanning IP ranges. Image sync
-requires protocol version `3`, a matching household hash, a different member
+requires protocol version `4`, a matching household hash, a different member
 ID, a valid port, and usable resolved addresses. Version 3 added SVG stickers,
-which version 2 rejects. Version 1 and 2 advertisements are recognized so the
-app can explain that both phones need the update.
+which version 2 rejects, and version 4 added lists. Older advertisements are
+recognized so the app can explain that both phones need the update.
 The stable member ID identifies a peer; its IP address is only a replaceable
 route and may change.
 
@@ -359,7 +377,7 @@ or forge an advertisement, so the app first sends `POST /sync/verify` with no
 list data. That request and its response are signed with the household's shared
 secret using HMAC-SHA256 and a timestamp. The client also includes a fresh
 random nonce; the response must echo it, identify the same member ID that
-mDNS advertised, and declare protocol version 3. Older peers are rejected
+mDNS advertised, and declare protocol version 4. Older peers are rejected
 with an explicit update-both-devices error.
 
 Before row exchange, the initiator sends an authenticated, read-only manifest
@@ -402,7 +420,7 @@ Response body:
   "member_id":      <responder member id>,
   "household_hash": <household hash>,
   "nonce":          <same one-time value>,
-  "protocol_version": 3
+  "protocol_version": 4
 }
 
 POST /sync/manifest
@@ -432,7 +450,7 @@ Response body:
 }
 ```
  
-Each `row` is tagged with its table (`product` / `member`) and carries all of its columns except the sender's local `seq`.
+Each `row` is tagged with its table (`list` / `product` / `member`) and carries all of its columns except the sender's local `seq`.
 Image requests transfer raw SVG or PNG bytes, never base64 JSON. The receiver
 tells them apart by their contents. Their
 timestamped HMAC signatures cover the exact binary body (or an empty body for
@@ -482,9 +500,10 @@ Rows received from a peer may be echoed back on the next sync. That's harmless, 
 import 'dart:typed_data';
 
 abstract class GroceryRepository {
-  Stream<List<Product>> watchProducts();          // all, with derived status
-  Stream<List<Product>> watchShoppingList();      // only needs_buying == true
+  Stream<List<Product>> watchProducts(String listId);
+  Stream<List<Product>> watchHouseholdProducts(); // of shared lists, for reminders
   Future<Product> addProduct(
+    String listId,
     String name,
     int lastsDays, {
     Uint8List? stickerSvg,
@@ -507,10 +526,7 @@ abstract class HouseholdRepository {
  
 Every write sets `updated_at = now` (for name/lasts/delete changes) or the relevant timestamp, and a new local `seq`.
 
-The main screen remains accessible without a household so existing products can
-be viewed. Adding a product requires a household; if none exists, the app directs
-the user to create or join one first. The nullable `household_id` supports legacy
-unassigned rows, which are adopted when a household is created or joined.
+Without a household the app works with private lists.
 
 ## 8. Stack (Flutter)
  
@@ -563,8 +579,7 @@ unassigned rows, which are adopted when a household is created or joined.
 ## 11. Future versions
 
 - **v2: Multiple households per user/device.** v1 supports one current household;
-  existing products without a household are adopted when one is created or joined,
-  and creating new products requires a household.
+  lists that aren't shared with it are private,
   v2 should let a user belong to multiple households, switch the active household,
   and keep each household's products and sync credentials/state scoped to that
   household. Consider optional onboarding that asks the user to create or join a
@@ -761,3 +776,34 @@ Discovery must not bypass response signature verification or household checks.
   random-title stability, empty-list skipping, expiry-derived status, product
   refresh after local and sync changes, schema migration, and that reminder
   rows never enter sync.
+
+## 15. Lists
+
+- A household is *who* shares and a list is *what* they share. A list has a
+  household or is private, and nobody else has to know that a private one exists.
+- Every household starts with **Súper**. Each phone creates it on its own with an
+  id derived from the household's, as never edited (`updated_at = 0`), so they all
+  have the same one and any real change to it wins.
+- **Private lists never leave the phone.** Sync starts from the lists of the
+  household and then takes their products, so private ones aren't filtered out:
+  they are never read. Not even the hashes of their drawings are sent. A change
+  received for a private list or its products is rejected, and private products
+  are left out of reminders, which show up on the lock screen. There is no other
+  copy of a private list.
+- A private list can be shared later, after confirming. Its products get new `seq`
+  values, or phones that are up to date would never receive them. A shared list
+  can't be made private again, as the others already have it.
+- Joining or creating a household never gives it what is on the phone. Lists of
+  the previous household stay as private copies with new ids. With the old ids,
+  coming back to it would mix the copies with its lists.
+- In lists that don't restock, like gifts, products are bought once: they don't
+  expire or have a duration.
+- Deleting a shared list keeps its row (`deleted_at`) so the others hear about it.
+  Deleting a private one erases its products, placements and drawings.
+- The tabs follow the order in which lists were created. Tapping the open one, or
+  holding any, shows its options. The last open list is remembered on each phone.
+- The color of the paper is chosen when making a list, which suggests the least
+  used one, and can be changed later. It is part of the list, so shared lists look
+  the same on every phone.
+- Drawings are read and checked against their hash once per launch, since
+  checking thousands for every sync takes seconds.

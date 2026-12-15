@@ -24,7 +24,7 @@ void main() {
     final imageSrc = await storage.save(bytes);
 
     expect(imageSrc, matches(RegExp(r'^drawings/[0-9a-f]{64}\.png$')));
-    expect(await storage.availableHashes(), {imageSrc.split('/').last.split('.').first});
+    expect(await storage.availableHashes([imageSrc]), {imageSrc.split('/').last.split('.').first});
     expect(await storage.readHash(imageSrc.split('/').last.split('.').first), bytes);
     expect(await storage.read(imageSrc), bytes);
     expect(await storage.read('drawings/../not-an-image.png'), isNull);
@@ -41,7 +41,7 @@ void main() {
     expect(svgSrc, 'drawings/$svgHash.svg');
     expect(pngSrc, endsWith('.png'));
     expect(
-      await storage.availableHashes(),
+      await storage.availableHashes([svgSrc, pngSrc, 'drawings/${'a' * 64}.svg']),
       {svgHash, storage.hashFromSource(pngSrc)},
     );
     expect(await storage.readHash(svgHash), svg);
@@ -53,6 +53,23 @@ void main() {
     // A download only carries the hash, so the type comes from the contents.
     await storage.storeDownloaded(svgHash, svg);
     expect(await storage.read(svgSrc), svg);
+  });
+
+  test('a damaged file counts as missing until it is saved again', () async {
+    final bytes = Uint8List.fromList([1, 2, 3, 4]);
+    final imageSrc = await storage.save(bytes);
+    final hash = storage.hashFromSource(imageSrc)!;
+    await File('${documents.path}/$imageSrc').writeAsBytes([1, 2]);
+
+    // As after opening the app again.
+    final reopened =
+        DrawingImageStorage(documentsDirectory: () async => documents);
+    expect(await reopened.read(imageSrc), isNull);
+    expect(await reopened.readHash(hash), isNull);
+    expect(await reopened.availableHashes([imageSrc]), isEmpty);
+
+    await reopened.save(bytes);
+    expect(await reopened.read(imageSrc), bytes);
   });
 
   test('rejects a mismatched hash and keeps valid re-uploads idempotent', () async {

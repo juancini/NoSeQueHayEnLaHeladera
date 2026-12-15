@@ -3,8 +3,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:heladera_sync/heladera_sync.dart';
 
-import '../../data/drawing_image_storage.dart';
 import '../../data/sticker_svg.dart';
 import '../../domain/entities/sticker_drawing.dart';
 import '../providers/grocery_providers.dart';
@@ -29,6 +29,7 @@ class StickerArtwork {
 /// has nothing to show.
 ///
 /// Image names are hashes of their contents, so a loaded one never goes stale.
+/// It is kept to show its list right away the next time it is opened.
 final stickerArtworkProvider =
     FutureProvider.autoDispose.family<StickerArtwork?, String>(
   (ref, imageSrc) async {
@@ -41,10 +42,11 @@ final stickerArtworkProvider =
     final Uint8List? bytes =
         await ref.watch(drawingImageStorageProvider).read(imageSrc);
     if (bytes == null) return null;
-    if (DrawingImageStorage.isSvg(bytes)) {
+    if (DrawingStore.isSvg(bytes)) {
       final drawing = StickerSvg.decode(bytes);
       final outline = outlineOfDrawing(drawing);
       if (outline == null) return null;
+      ref.keepAlive();
       return StickerArtwork(
         painter: StickerPainter(drawing),
         outline: outline,
@@ -58,6 +60,7 @@ final stickerArtworkProvider =
       return null;
     }
     image = composed;
+    ref.keepAlive();
     return StickerArtwork(
       painter: RasterStickerPainter(composed),
       outline: outline,

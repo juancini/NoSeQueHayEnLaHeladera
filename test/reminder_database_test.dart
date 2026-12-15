@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:no_se_que_hay_en_la_heladera/core/database/app_database.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/household/data/repositories/sqlite_household_repository.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/data/repositories/sqlite_reminder_repository.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/domain/entities/reminder_schedule.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_data_store.dart';
@@ -32,6 +33,9 @@ void main() {
       databasePath: '${temporaryDirectory.path}/reminders.sqlite',
     );
     addTearDown(database.close);
+    // Without anything to share, sync would send nothing anyway.
+    await SqliteHouseholdRepository(database).createHousehold('Casa', 'Ana');
+    final sequence = await database.readLocalState('seq_counter');
     final repository = SqliteReminderRepository(database);
     var syncTriggered = false;
     final syncSubscription = database.localChanges.listen((_) {
@@ -54,9 +58,12 @@ void main() {
     expect(savedReminder.hour, 19);
     expect(savedReminder.minute, 30);
     expect(await database.database.query('peer'), isEmpty);
-    expect(await database.readLocalState('seq_counter'), '0');
+    expect(await database.readLocalState('seq_counter'), sequence);
     final syncSnapshot = await SyncDataStore(database).snapshotAfter(0);
-    expect(syncSnapshot.changes, isEmpty);
+    expect(
+      syncSnapshot.changes.map((change) => change['table']).toSet(),
+      {'list', 'member'},
+    );
     expect(syncTriggered, isFalse);
 
     await repository.deleteReminder('weekday-evening');

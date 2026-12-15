@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:heladera_sync/heladera_sync.dart';
 
 import '../../data/drawing_image_storage.dart';
 import '../../data/sticker_svg.dart';
@@ -192,8 +193,8 @@ class ProductTile extends ConsumerWidget {
         screenSize.width - position.dx,
         screenSize.height - position.dy,
       ),
-      items: const [
-        PopupMenuItem(
+      items: [
+        const PopupMenuItem(
           value: 'rename',
           child: ListTile(
             contentPadding: EdgeInsets.zero,
@@ -201,15 +202,16 @@ class ProductTile extends ConsumerWidget {
             title: Text('Cambiar nombre'),
           ),
         ),
-        PopupMenuItem(
-          value: 'editDays',
-          child: ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.edit_calendar_outlined),
-            title: Text('Cambiar duración'),
+        if (product.restocks)
+          const PopupMenuItem(
+            value: 'editDays',
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.edit_calendar_outlined),
+              title: Text('Cambiar duración'),
+            ),
           ),
-        ),
-        PopupMenuItem(
+        const PopupMenuItem(
           value: 'editSticker',
           child: ListTile(
             contentPadding: EdgeInsets.zero,
@@ -217,7 +219,7 @@ class ProductTile extends ConsumerWidget {
             title: Text('Cambiar dibujo'),
           ),
         ),
-        PopupMenuItem(
+        const PopupMenuItem(
           value: 'arrange',
           child: ListTile(
             contentPadding: EdgeInsets.zero,
@@ -225,7 +227,7 @@ class ProductTile extends ConsumerWidget {
             title: Text('Mover o girar'),
           ),
         ),
-        PopupMenuItem(
+        const PopupMenuItem(
           value: 'delete',
           child: ListTile(
             contentPadding: EdgeInsets.zero,
@@ -292,7 +294,7 @@ class ProductTile extends ConsumerWidget {
   /// can be edited, as with old PNG drawings.
   Future<StickerDrawing> _editableDrawing(DrawingImageStorage storage) async {
     final bytes = await storage.read(product.imageSrc);
-    if (bytes == null || !DrawingImageStorage.isSvg(bytes)) {
+    if (bytes == null || !DrawingStore.isSvg(bytes)) {
       return StickerDrawing.empty;
     }
     try {
@@ -303,7 +305,11 @@ class ProductTile extends ConsumerWidget {
   }
 
   Widget _placeholder(ThemeData theme, double side) => Icon(
-        product.needsBuying ? Icons.shopping_basket_outlined : Icons.kitchen,
+        product.needsBuying
+            ? Icons.shopping_basket_outlined
+            : product.restocks
+                ? Icons.kitchen
+                : Icons.card_giftcard,
         color: product.needsBuying
             ? theme.colorScheme.onSurfaceVariant
             : theme.colorScheme.primary,
