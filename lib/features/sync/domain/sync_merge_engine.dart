@@ -6,6 +6,7 @@ class SyncMergeEngine {
     required Map<String, Object?> incoming,
   }) {
     final winner = _metadataWins(local, incoming) ? local : incoming;
+    final sticker = _stickerWins(local, incoming) ? local : incoming;
     return {
       'id': local['id'],
       'household_id': local['household_id'] ?? incoming['household_id'],
@@ -22,7 +23,8 @@ class SyncMergeEngine {
       'updated_at': winner['updated_at'],
       'deleted_at': winner['deleted_at'],
       'last_writer_member_id': winner['last_writer_member_id'],
-      'image_src': local['image_src'] ?? incoming['image_src'],
+      'image_src': sticker['image_src'],
+      'image_updated_at': sticker['image_updated_at'],
     };
   }
 
@@ -38,6 +40,27 @@ class SyncMergeEngine {
     final localWriter = local['last_writer_member_id'] as String? ?? '';
     final incomingWriter = incoming['last_writer_member_id'] as String? ?? '';
     return localWriter.compareTo(incomingWriter) >= 0;
+  }
+
+  /// The newest sticker wins independently of name, duration and deletion.
+  ///
+  /// A row without an image never wins over one that has it: phones leave the
+  /// image out when they don't hold its file. Drawings made before stickers
+  /// could be changed have no timestamp and count as the oldest.
+  static bool _stickerWins(
+    Map<String, Object?> local,
+    Map<String, Object?> incoming,
+  ) {
+    final localImage = local['image_src'] as String?;
+    final incomingImage = incoming['image_src'] as String?;
+    if (incomingImage == null) return true;
+    if (localImage == null) return false;
+    final localUpdatedAt = local['image_updated_at'] as int? ?? 0;
+    final incomingUpdatedAt = incoming['image_updated_at'] as int? ?? 0;
+    if (localUpdatedAt != incomingUpdatedAt) {
+      return localUpdatedAt > incomingUpdatedAt;
+    }
+    return localImage.compareTo(incomingImage) >= 0;
   }
 
   static int? _maxTimestamp(int? first, int? second) {

@@ -14,24 +14,89 @@ An app that remembers for you what needs to be bought for the house!
   - Mark a product as bought (one tap).
   - Mark a product as empty (one tap).
   - View the shopping list (what is missing).
-  - Show empty products first
 
 ### Home screen
 
-- Show products in a scrollable grid with four columns and square cells.
-- Each cell shows the product image when one is available, with the product
-  name below it. Do not draw a card or square background around the image;
-  leave the image and name visually unboxed. Use a placeholder icon when there
-  is no saved image.
+- Show products as stickers placed freely on a board that scrolls vertically.
+  The board is a notebook page taped to the background. Its lines and holes scroll
+  with the stickers, and the tape and outline don't.
+  Each one has its name below, always upright. Do not draw a card or square
+  background around them. Use a placeholder icon when there is no saved image.
+- Stickers and names never overlap each other. Collisions use a convex outline
+  of the drawing with its white border, so notches count as filled.
+- **Acomodar**, or **Mover o girar** in a product's menu, starts arranging: drag
+  to move. The curved arrow at the top left turns the sticker, the straight one
+  at the top right resizes it, and two fingers do both. A sticker slides along
+  the ones in its way and is outlined in red while it can't follow the finger.
+  Taps don't change status until **Listo**.
+- A held sticker rises over a shadow, shakes as it is carried and presses back
+  when released. This is only visual: collisions ignore it, and stickers at rest
+  have no shadow. It doesn't shake when the system asks for reduced motion.
+- The board is always 400 units wide and scales to the screen, names included,
+  so an arrangement stays free of overlaps on any phone.
+- Dragging the background scrolls the board, with a mouse too. The scrollbar is
+  always visible when there is more to see and has its own strip at the side.
+- New products take the first gap from the top, four per row. If a longer name
+  or a new drawing no longer fits, that sticker moves to the nearest gap.
+- Products don't change place with their status. **Para comprar** hides the rest
+  and closes the empty bands between stickers, without saving that change.
+- The arrangement belongs to each phone and is not synced.
 - Show available/bought product images in full color. Show products that need
   buying in grayscale.
 - A short tap toggles status: a product that needs buying is marked bought;
   an available product is marked empty. Use the existing repository operations
   so changes persist and sync as before.
 - A long press opens the product actions: **Cambiar nombre**,
-  **Cambiar duración**, and **Eliminar**.
+  **Cambiar duración**, **Cambiar dibujo**, **Mover o girar**, and **Eliminar**.
 - Keep the **Todo / Para comprar** filter, **Agregar** flow, and household and
   people management button available on the home screen.
+- The look is a cozy café: cream, caramel and coffee-brown outlines, with green
+  for the main action. Colors are in `cafe_theme.dart`, for the whole app.
+  `CafeButton` has an edge below and sinks when pressed; the chosen filter stays
+  down.
+- **Tu hogar** has the same sign, and a card (`CafePanel`) for each topic: people,
+  sync and reminders. Dialogs, menus and forms get their outlines from the theme.
+- The name of the app is on a sign, with the household's on a tag. **Acomodar**,
+  **Agregar** and **Hogar** are on a bar at the bottom, outside the board, which
+  shows the instructions and **Listo** while arranging.
+
+### Stickers
+
+- A product's image is a sticker drawn in the app and stored as SVG, so it stays
+  sharp at any size. `StickerDrawing` is the shared model: an ordered list of
+  shapes on a 300×300 canvas.
+- Drawing tools: **Relleno** closes the outline when the finger lifts and fills
+  it with the outline color; **Línea** draws strokes without fill; **Borrador**
+  removes the whole topmost shape that is tapped. Undo and redo cover erasing
+  and clearing too.
+- Files contain only the drawing. The plain white cut-out border is added when
+  displaying it (`sticker_painter.dart`), so its look can change, and effects can
+  be layered on top, without touching or re-syncing saved stickers.
+- **Glitter** and **Brillo**, above **Usar dibujo**, add each effect to the
+  sticker and show it on the drawing right away. Glitter can be gold, silver,
+  pink or light blue, and the shine glossy or matte, which spreads the light
+  without a sharp glint. New drawings start with both.
+  The choice is saved in the SVG (`data-effects`), so it syncs with the drawing.
+  Stickers without that attribute, and PNG drawings, have both in their first
+  variety: gold and glossy.
+- With **Brillo**, stickers shine like plastic: a glint runs along the inside of
+  their outline, and a reflection crosses them while they are carried. The lamp
+  is fixed at the top left of the screen, so the glint moves around a sticker as
+  it turns. A faint shade on the far edge shows the relief on white stickers.
+- With **Glitter**, they have flakes under that coating lit by the same lamp. Each flake leans
+  its own way and flashes when it catches the light, more where the coating
+  glows. It twinkles when a sticker moves, turns or shakes and when the board
+  scrolls, unless the system asks for reduced motion, and never by itself. Every
+  color goes from almost white to a deeper tone. On products that need buying it
+  is always silver, so their grayscale still stands out.
+- Glitter and shine are one fragment shader (`sticker_shine.frag`) over the drawing. It uses
+  a map of the way and distance to the nearest edge (`StickerSurface`), computed
+  once per drawing in the background. It is never saved or synced, and stickers
+  are shown plain until it is ready or if the device can't run the shader.
+- The app reads only the SVG subset it writes: `<path>` elements with absolute
+  `M`/`L`/`Q`/`Z` commands. Anything else shows the placeholder icon.
+- PNG drawings from earlier versions are still displayed, with the same border.
+  They can be replaced but not edited.
 
 ### App background
 
@@ -129,7 +194,8 @@ CREATE TABLE product (
   updated_at       INTEGER NOT NULL,        -- covers name, lasts_days, deleted_at
   deleted_at       INTEGER,                 -- soft delete
   seq              INTEGER NOT NULL,
-  image_src        TEXT                     -- drawings/<sha256>.png, nullable
+  image_src        TEXT,                    -- drawings/<sha256>.svg (or .png), nullable
+  image_updated_at INTEGER                  -- when image_src was set; NULL = before v4
 );
  
 -- Local only, never synced
@@ -139,6 +205,14 @@ CREATE TABLE peer (
   push_cursor  INTEGER NOT NULL DEFAULT 0   -- highest of MY seq I have sent them
 );
  
+CREATE TABLE sticker_placement (
+  product_id   TEXT PRIMARY KEY,            -- no foreign key: sync replaces product rows
+  x            REAL NOT NULL,               -- center, in board units (board width = 400)
+  y            REAL NOT NULL,
+  scale        REAL NOT NULL,
+  rotation     REAL NOT NULL                -- clockwise radians
+);
+
 CREATE TABLE local_state (
   key    TEXT PRIMARY KEY,                  -- 'seq_counter', 'household_secret', ...
   value  TEXT NOT NULL
@@ -148,8 +222,11 @@ CREATE TABLE local_state (
 Existing unassigned local products are assigned to a household when one is
 created or joined. New products can only be added after a household exists.
 Schema version 2 adds nullable `product.image_src`; version 1 installs are
-migrated in place. PNG files live under the app documents directory in
-`drawings/`, named by their SHA-256. Product rows store only the relative path.
+migrated in place. Schema version 4 adds nullable `product.image_updated_at`.
+Version 5 adds the local `sticker_placement` table.
+Sticker files live under the app documents directory in `drawings/`, named by
+their SHA-256: SVG for stickers, PNG for drawings made by earlier versions.
+Product rows store only the relative path.
  
 ```mermaid
 erDiagram
@@ -209,7 +286,7 @@ Merging is per row, when an incoming row `r` meets a local row `l` with the same
 | `last_bought_at` | `max(l, r)` (NULL counts as smallest) |
 | `last_emptied_at` | `max(l, r)` |
 | `name`, `lasts_days`, `deleted_at` | take the whole group from the row with the greater `updated_at`; tie-break by the greater `member_id` of the last writer |
-| `image_src` | immutable after creation: keep a local non-null reference, otherwise adopt the incoming reference |
+| `image_src`, `image_updated_at` | take both from the row with the greater `image_updated_at` (NULL counts as 0); tie-break by the greater `image_src`. A row without an image never replaces one that has it |
  
 Consequences:
  
@@ -226,7 +303,7 @@ sequenceDiagram
   participant A as Phone A
   participant LAN as Local network (mDNS/DNS-SD)
   participant B as Phone B HTTP server
-  Note over A,B: Both apps are open, in the same LAN, and local sync is enabled
+  Note over A,B: Both apps are open, in the same LAN, and have a household
   A->>A: Bind HTTP server on 0.0.0.0:47622
   B->>B: Bind HTTP server on 0.0.0.0:47622
   A->>LAN: Advertise _groceries._tcp + port + TXT metadata
@@ -237,15 +314,15 @@ sequenceDiagram
   Note over A,B: Discovery gives a route, not proof of identity#59; no list rows are sent yet
   A->>B: POST /sync/verify + timestamped HMAC + random nonce
   B->>B: Validate HMAC, timestamp, household and request identity
-  B-->>A: Signed member ID, household hash, version 2 and echoed nonce
+  B-->>A: Signed member ID, household hash, version 3 and echoed nonce
   A->>A: Validate signature, nonce and advertised member ID
   A->>A: Read cursors and select bounded outgoing changes
   A->>B: POST /sync/manifest {cursors, changes, available hashes}
   B->>B: Read-only snapshot of bounded rows in both directions
   B-->>A: Signed snapshot token, changes and missing image hashes
-  A->>B: POST /sync/images/<hash> (signed raw PNG)
+  A->>B: POST /sync/images/<hash> (signed raw SVG or PNG)
   A->>B: GET /sync/images/<hash> (signed request)
-  B-->>A: Signed raw PNG
+  B-->>A: Signed raw SVG or PNG
   A->>B: POST /sync {snapshot token, same changes} + HMAC
   B->>B: Verify all negotiated files, transactionally merge rows/cursors
   B-->>A: Signed {member_id, changes, cursor}
@@ -256,7 +333,7 @@ sequenceDiagram
 
 Each phone runs the same two network roles at once:
 
-- **HTTP server:** when local sync is activated, the app binds an HTTP server to
+- **HTTP server:** while the app has a household, it binds an HTTP server to
   all IPv4 interfaces (`0.0.0.0`) on port `47622`. This lets another device on
   the local network reach it. The server exposes `POST /sync/verify`,
   `POST /sync/manifest`, `POST /sync`, and authenticated binary
@@ -270,9 +347,10 @@ Each phone runs the same two network roles at once:
 mDNS/DNS-SD is local-network service discovery: it lets a device ask which
 nearby devices offer a named service and resolves those services to reachable
 addresses and a port. It avoids guessing or scanning IP ranges. Image sync
-requires protocol version `2`, a matching household hash, a different member
-ID, a valid port, and usable resolved addresses. Version 1 advertisements are
-recognized so those peers receive an explicit incompatible-version response.
+requires protocol version `3`, a matching household hash, a different member
+ID, a valid port, and usable resolved addresses. Version 3 added SVG stickers,
+which version 2 rejects. Version 1 and 2 advertisements are recognized so the
+app can explain that both phones need the update.
 The stable member ID identifies a peer; its IP address is only a replaceable
 route and may change.
 
@@ -281,18 +359,18 @@ or forge an advertisement, so the app first sends `POST /sync/verify` with no
 list data. That request and its response are signed with the household's shared
 secret using HMAC-SHA256 and a timestamp. The client also includes a fresh
 random nonce; the response must echo it, identify the same member ID that
-mDNS advertised, and declare protocol version 2. Older peers are rejected
+mDNS advertised, and declare protocol version 3. Older peers are rejected
 with an explicit update-both-devices error.
 
 Before row exchange, the initiator sends an authenticated, read-only manifest
 request. It snapshots the exact bounded cursor range for both directions,
 reports missing content-addressed image hashes, and does not update rows or
-cursors. The devices transfer only those PNG files as raw bytes in separate
+cursors. The devices transfer only those files as raw bytes in separate
 signed requests. The existing `/sync` exchange then applies product rows and
 updates peer cursors transactionally. If any required transfer fails, `/sync`
 is not sent. Hashes are verified on upload and temporary files are renamed into
 place atomically. A missing local file is omitted from that exchange's image
-reference, and product merging never replaces an existing image. The row merge
+reference, which never replaces an image the other phone has. The row merge
 rules are described in [§4](#4-merge-rules).
 
 Automatic sync begins when a matching peer is discovered, after a local change
@@ -324,7 +402,7 @@ Response body:
   "member_id":      <responder member id>,
   "household_hash": <household hash>,
   "nonce":          <same one-time value>,
-  "protocol_version": 2
+  "protocol_version": 3
 }
 
 POST /sync/manifest
@@ -355,7 +433,8 @@ Response body:
 ```
  
 Each `row` is tagged with its table (`product` / `member`) and carries all of its columns except the sender's local `seq`.
-Image requests transfer raw PNG bytes, never image bytes or base64 JSON. Their
+Image requests transfer raw SVG or PNG bytes, never base64 JSON. The receiver
+tells them apart by their contents. Their
 timestamped HMAC signatures cover the exact binary body (or an empty body for
 downloads). Product rows carry only a nullable relative `image_src` path.
 Uploads are checked against the path hash, written atomically, and are
@@ -373,7 +452,7 @@ With more than two people, changes relay: A → B, then B → C. A relayed row s
 3. Snapshot `since = peer.pull_cursor`, `cursor`, and
    `changes = rows where seq > peer.push_cursor`.
 4. Exchange a signed, read-only `/sync/manifest`; upload/download its missing
-   raw PNG hashes before sending any product rows.
+   raw image files before sending any product rows.
 5. Send `/sync` with the same bounded request plus the manifest snapshot token;
    the server applies changes and advances cursors transactionally.
 6. Verify the signed response, apply its bounded changes with the merge rules,
@@ -408,9 +487,10 @@ abstract class GroceryRepository {
   Future<Product> addProduct(
     String name,
     int lastsDays, {
-    Uint8List? imagePng,
+    Uint8List? stickerSvg,
   });
   Future<void> updateProduct(String id, {String? name, int? lastsDays});
+  Future<void> updateSticker(String id, Uint8List stickerSvg);
   Future<void> markBought(String id);             // last_bought_at = now
   Future<void> markEmpty(String id);              // last_emptied_at = now
   Future<void> deleteProduct(String id);          // soft delete
@@ -437,7 +517,7 @@ unassigned rows, which are adopted when a household is created or joined.
 | Concern | Package |
 |---|---|
 | SQLite | `sqflite` |
-| Drawing canvas | `flutter_drawing_board` |
+| Drawing canvas | Own `CustomPaint` canvas (`StickerDrawing`, `StickerPainter`) |
 | App documents directory | `path_provider` |
 | HTTP server / client | Dart `dart:io` (`HttpServer`, `HttpClient`) |
 | mDNS discovery | `nsd` |
@@ -513,7 +593,7 @@ verification on two physical phones, including iOS local-network permission.
 ### Goal and v1 boundary
 
 When two phones belonging to the same household have the app open on the same
-local network and local sync is enabled on both, they should discover one
+local network, they should discover one
 another and exchange list changes without asking the user to copy or type an
 IP address. The existing manual-IP action remains available as a troubleshooting
 fallback.
@@ -525,9 +605,14 @@ and retries when it returns to the foreground.
 
 ### Discovery and peer identity
 
-1. Starting local sync starts the existing HTTP sync server on the configured
-   port and starts mDNS service advertisement and browsing. Stop both when the
-   user disables local sync or the service is disposed.
+1. Sync has no switch. `AutoSync` starts it when the app opens with a household,
+   right after creating or joining one, and again if the household changes. That
+   starts the HTTP sync server on the configured port and mDNS advertisement and
+   browsing. Both stop when there is no household or the service is disposed.
+   If the server can't start, or this phone can't be announced or browse, it
+   tries again after 5 seconds, doubling up to a minute, and as soon as the app
+   returns to the foreground. Coming back also restarts the server if the system
+   closed it.
 2. Advertise the existing DNS-SD service type, `_groceries._tcp`, with the
    server port and only the metadata needed for discovery: protocol version,
    household hash, and stable local member ID. Never advertise the household
@@ -559,7 +644,7 @@ the secret or other unnecessary personal information.
 - **Peer appears:** as soon as a matching peer is resolved, start a sync with
   it. This covers the usual order where one phone is already advertising when
   the other phone activates sync.
-- **Sync is enabled or connectivity is restored:** browse immediately and
+- **The app opens or connectivity is restored:** browse immediately and
   attempt eligible discovered peers. A peer found before its server is ready
   should be retried rather than treated as a permanent failure.
 - **App returns to the foreground:** refresh the browse/resolve state and sync
@@ -575,7 +660,7 @@ the secret or other unnecessary personal information.
 - **Failure:** report the failure in the UI and retry transient network or
   server-not-ready errors with bounded backoff. Do not retry authentication,
   household-mismatch, or malformed-protocol failures indefinitely. Stop retrying
-  when sync is disabled, the app is disposed, or the peer is no longer
+  when there is no household, the app is disposed, or the peer is no longer
   discoverable; a later discovery or foreground event can try again.
 
 Use the existing signed `/sync` request and merge/cursor protocol rather than
@@ -584,9 +669,8 @@ Discovery must not bypass response signature verification or household checks.
 
 ### User experience
 
-- Replace the implication that activating the server alone means another phone
-  is already connected. Explain that both phones need the app open, local sync
-  enabled, and access to the same local network.
+- Don't ask the user to turn sync on. Explain that both phones need the app open
+  and access to the same local network.
 - Show clear states such as **Starting**, **Searching for household phones**,
   **Syncing**, **Up to date**, and **Could not sync**. Show the peer's member
   name only after an authenticated sync response; before that, use a neutral
@@ -633,15 +717,15 @@ Discovery must not bypass response signature verification or household checks.
   must be safe.
 - Test that local writes trigger a debounced sync, while rows applied from a
   peer do not create an unbounded sync loop.
-- On two physical Android phones on the same Wi-Fi: enable sync on either
+- On two physical Android phones on the same Wi-Fi: open the app in either
   order, verify automatic discovery and bidirectional sync without entering
   addresses, then verify recovery after one phone temporarily becomes
   unreachable.
 - Repeat the end-to-end test on iOS when available, including the local-network
   permission prompt. Also verify that manual-IP sync still works when discovery
   is unavailable.
-- Acceptance for v1: with both apps active on the same LAN and local sync
-  enabled, matching household phones discover and sync automatically; different
+- Acceptance for v1: with both apps active on the same LAN, without turning
+  anything on, matching household phones discover and sync automatically; different
   households are ignored; no address-range scanning is performed; errors are
   visible; and no sync is claimed complete until the authenticated exchange
   succeeds.

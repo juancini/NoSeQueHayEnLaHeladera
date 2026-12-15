@@ -1,75 +1,157 @@
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/drawing_image_storage.dart';
+import '../../data/sticker_svg.dart';
 import '../../domain/entities/product.dart';
+import '../../domain/entities/sticker_drawing.dart';
 import '../../domain/repositories/grocery_repository.dart';
+import '../../domain/sticker_board_layout.dart';
+import '../pages/draw_product_image_page.dart';
 import '../providers/grocery_providers.dart';
+import 'lifted_sticker.dart';
+import 'sticker_shine.dart';
+import 'sticker_view.dart';
 
+/// A product's sticker with its name below, filling the sticker's bounds.
 class ProductTile extends ConsumerWidget {
-  const ProductTile({required this.product, super.key});
+  const ProductTile({
+    required this.product,
+    required this.sticker,
+    required this.unit,
+    required this.labelStyle,
+    required this.textScaler,
+    required this.onArrange,
+    this.held = false,
+    this.carried = false,
+    this.scroll,
+    super.key,
+  });
 
   final Product product;
-  static final _imageStorage = DrawingImageStorage();
+  final PlacedSticker sticker;
+
+  /// Whether the user is holding it to arrange it.
+  final bool held;
+
+  /// Whether it is being moved, rather than turned or resized.
+  final bool carried;
+
+  /// The scroll of the board, which makes the glitter twinkle.
+  final ScrollController? scroll;
+
+  /// Logical pixels per board unit.
+  final double unit;
+  final TextStyle labelStyle;
+  final TextScaler textScaler;
+  final VoidCallback onArrange;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final repository = ref.read(groceryRepositoryProvider);
-    final theme = Theme.of(context);
-    return Material(
-      color: Colors.transparent,
-      child: GestureDetector(
-        onLongPressStart: (details) =>
-            _showActions(context, repository, details.globalPosition),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
+    final imageStorage = ref.read(drawingImageStorageProvider);
+    final imageSrc = product.imageSrc;
+    final effects = imageSrc == null
+        ? StickerEffects.none
+        : ref.watch(stickerArtworkProvider(imageSrc)).when(
+              data: (artwork) => artwork?.effects ?? StickerEffects.none,
+              loading: () => StickerEffects.none,
+              error: (_, __) => StickerEffects.none,
+            );
+    final surface = imageSrc == null || effects.isEmpty
+        ? null
+        : ref.watch(stickerSurfaceProvider(imageSrc)).when(
+              data: (surface) => surface,
+              loading: () => null,
+              error: (_, __) => null,
+            );
+    final shineProgram = surface == null
+        ? null
+        : ref.watch(stickerShineProgramProvider).when(
+              data: (program) => program,
+              loading: () => null,
+              error: (_, __) => null,
+            );
+    final origin = sticker.bounds.topLeft;
+    final placement = sticker.placement;
+    final side = StickerBoardLayout.stickerSize * placement.scale * unit;
+    // The drawing may be off the center of its box, but turns around its own.
+    final center = sticker.body.center;
+    final alignment = Alignment(center.dx * 2, center.dy * 2);
+    final boxCenter = (placement.position - origin) * unit - center * side;
+    final label = sticker.label.shift(-origin);
+    return _StickerHitArea(
+      contains: (position) => sticker.contains(position / unit + origin),
+      child: Semantics(
+        button: true,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: () => _toggleStatus(context, repository),
-          child: Padding(
-            padding: const EdgeInsets.all(6),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: Center(
-                    child: FutureBuilder<File?>(
-                      future: _imageStorage.resolve(product.imageSrc),
-                      builder: (context, snapshot) {
-                        final file = snapshot.data;
-                        if (file != null) {
-                          final image = Image.file(
-                            file,
-                            fit: BoxFit.contain,
-                            errorBuilder: (_, __, ___) => _placeholder(theme),
-                          );
-                          return product.needsBuying
-                              ? ColorFiltered(
-                                  colorFilter: const ColorFilter.matrix([
-                                    0.2126, 0.7152, 0.0722, 0, 0,
-                                    0.2126, 0.7152, 0.0722, 0, 0,
-                                    0.2126, 0.7152, 0.0722, 0, 0,
-                                    0, 0, 0, 1, 0,
-                                  ]),
-                                  child: image,
-                                )
-                              : image;
-                        }
-                        return _placeholder(theme);
-                      },
-                    ),
+          onLongPressStart: (details) => _showActions(
+            context,
+            repository,
+            imageStorage,
+            details.globalPosition,
+          ),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fromRect(
+                rect: Rect.fromCircle(center: boxCenter, radius: side / 2),
+                child: LiftedSticker(
+                  held: held,
+                  shakes: carried,
+                  position: placement.position,
+                  unit: unit,
+                  rotation: placement.rotation,
+                  alignment: alignment,
+                  buildShine: surface == null || shineProgram == null
+                      ? null
+                      : (angle, lift) => StickerShine(
+                            program: shineProgram,
+                            surface: surface,
+                            // Silver keeps the ones to buy in grayscale.
+                            effects: product.needsBuying &&
+                                    effects.glitter != null
+                                ? StickerEffects(
+                                    glitter: GlitterColor.silver,
+                                    shine: effects.shine,
+                                  )
+                                : effects,
+                            angle: angle,
+                            position: placement.position,
+                            unit: unit,
+                            glare: lift,
+                            seed: product.id.hashCode,
+                            scroll: MediaQuery.disableAnimationsOf(context)
+                                ? null
+                                : scroll,
+                          ),
+                  child: StickerView(
+                    imageSrc: product.imageSrc,
+                    grayscale: product.needsBuying,
+                    placeholder: _placeholder(Theme.of(context), side),
                   ),
                 ),
-                const SizedBox(height: 4),
-                Text(
+              ),
+              Positioned(
+                left: label.left * unit,
+                top: label.top * unit,
+                width: label.width * unit,
+                height: label.height * unit,
+                child: Text(
                   product.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
-                  style: theme.textTheme.labelMedium,
+                  textScaler: textScaler,
+                  style: labelStyle.apply(fontSizeFactor: unit),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -98,6 +180,7 @@ class ProductTile extends ConsumerWidget {
   Future<void> _showActions(
     BuildContext context,
     GroceryRepository repository,
+    DrawingImageStorage imageStorage,
     Offset position,
   ) async {
     final screenSize = MediaQuery.sizeOf(context);
@@ -124,6 +207,22 @@ class ProductTile extends ConsumerWidget {
             contentPadding: EdgeInsets.zero,
             leading: Icon(Icons.edit_calendar_outlined),
             title: Text('Cambiar duración'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'editSticker',
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.draw_outlined),
+            title: Text('Cambiar dibujo'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'arrange',
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.open_with),
+            title: Text('Mover o girar'),
           ),
         ),
         PopupMenuItem(
@@ -161,6 +260,21 @@ class ProductTile extends ConsumerWidget {
             ),
           );
           break;
+        case 'editSticker':
+          final drawing = await _editableDrawing(imageStorage);
+          if (!context.mounted) return;
+          final sticker = await Navigator.of(context).push<Uint8List>(
+            MaterialPageRoute(
+              builder: (_) => DrawProductImagePage(initialDrawing: drawing),
+            ),
+          );
+          if (sticker != null) {
+            await repository.updateSticker(product.id, sticker);
+          }
+          break;
+        case 'arrange':
+          onArrange();
+          break;
         case 'delete':
           await repository.deleteProduct(product.id);
           break;
@@ -174,13 +288,56 @@ class ProductTile extends ConsumerWidget {
     }
   }
 
-  Widget _placeholder(ThemeData theme) => Icon(
+  /// The current sticker's shapes, or a blank drawing when there is none that
+  /// can be edited, as with old PNG drawings.
+  Future<StickerDrawing> _editableDrawing(DrawingImageStorage storage) async {
+    final bytes = await storage.read(product.imageSrc);
+    if (bytes == null || !DrawingImageStorage.isSvg(bytes)) {
+      return StickerDrawing.empty;
+    }
+    try {
+      return StickerSvg.decode(bytes);
+    } on FormatException {
+      return StickerDrawing.empty;
+    }
+  }
+
+  Widget _placeholder(ThemeData theme, double side) => Icon(
         product.needsBuying ? Icons.shopping_basket_outlined : Icons.kitchen,
         color: product.needsBuying
             ? theme.colorScheme.onSurfaceVariant
             : theme.colorScheme.primary,
-        size: 40,
+        size: side * 0.5,
       );
+}
+
+/// Limits touches to the sticker's shape, since the rectangles around two
+/// neighbors can overlap even though the stickers don't.
+class _StickerHitArea extends SingleChildRenderObjectWidget {
+  const _StickerHitArea({required this.contains, required super.child});
+
+  final bool Function(Offset position) contains;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderStickerHitArea(contains);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderStickerHitArea renderObject,
+  ) =>
+      renderObject.contains = contains;
+}
+
+class _RenderStickerHitArea extends RenderProxyBox {
+  _RenderStickerHitArea(this.contains);
+
+  bool Function(Offset position) contains;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      contains(position) && super.hitTest(result, position: position);
 }
 
 class _RenameProductDialog extends StatefulWidget {

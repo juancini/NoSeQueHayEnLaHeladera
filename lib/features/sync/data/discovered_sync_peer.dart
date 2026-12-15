@@ -11,6 +11,10 @@ class DiscoveredSyncPeer {
 
   static const serviceType = '_groceries._tcp';
 
+  /// Older versions can't sync, but recognizing them lets the app tell people
+  /// to update both phones instead of silently ignoring the peer.
+  static const _knownVersions = {'1', '2', '3'};
+
   final String memberId;
   final List<Uri> endpoints;
 
@@ -30,7 +34,7 @@ class DiscoveredSyncPeer {
     final version = _txtValue(txt, 'v');
     final advertisedHousehold = _txtValue(txt, 'hh');
     final memberId = _txtValue(txt, 'mid');
-    if ((version != '1' && version != '2') ||
+    if (!_knownVersions.contains(version) ||
         advertisedHousehold != householdHash ||
         memberId == null ||
         memberId.isEmpty ||

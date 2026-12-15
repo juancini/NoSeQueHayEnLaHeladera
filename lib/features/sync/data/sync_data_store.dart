@@ -287,6 +287,10 @@ class SyncDataStore {
     if (merged['deleted_at'] != null && mergedImage != null) {
       cleanupImages.add(mergedImage);
     }
+    // Whichever sticker lost the merge may no longer be used by any product.
+    for (final image in [existing?['image_src'], incoming['image_src']]) {
+      if (image is String && image != mergedImage) cleanupImages.add(image);
+    }
     if (existing != null && _sameProduct(existing, merged)) return;
     final sequence = await _appDatabase.nextSequence(transaction);
     await transaction.insert(
@@ -311,6 +315,7 @@ class SyncDataStore {
         !_isNullableInt(row['last_bought_at']) ||
         !_isNullableInt(row['last_emptied_at']) ||
         !_isNullableInt(row['deleted_at']) ||
+        !_isNullableInt(row['image_updated_at']) ||
         (row['image_src'] != null &&
             _imageStorage.hashFromSource(row['image_src'] as String?) == null)) {
       throw const FormatException('Invalid product row');
@@ -326,6 +331,7 @@ class SyncDataStore {
       'deleted_at': row['deleted_at'],
       'last_writer_member_id': row['last_writer_member_id'],
       'image_src': row['image_src'],
+      'image_updated_at': row['image_updated_at'],
     };
   }
 
@@ -341,6 +347,7 @@ class SyncDataStore {
       'deleted_at',
       'last_writer_member_id',
       'image_src',
+      'image_updated_at',
     ];
     return fields.every((field) => local[field] == merged[field]);
   }

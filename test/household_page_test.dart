@@ -198,7 +198,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Activar este teléfono'), findsOneWidget);
+    // There is nothing to turn on.
+    expect(find.text('Activar este teléfono'), findsNothing);
+    expect(find.text('Iniciando sincronización…'), findsOneWidget);
     expect(find.text('Sincronizar ahora'), findsOneWidget);
     expect(find.text('Opciones manuales'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -267,5 +269,70 @@ void main() {
     expect(find.text('Unirte a este hogar'), findsNothing);
     expect(find.widgetWithText(TextField, 'Nombre'), findsNothing);
     expect(repository.joinedPayload, isNull);
+  });
+
+  for (final household in [
+    null,
+    const Household(id: 'home-id', name: 'La casa de la abuela y los primos'),
+  ]) {
+    testWidgets(
+        'fits narrow phones and large text '
+        '${household == null ? 'without' : 'with'} a household',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            currentHouseholdProvider.overrideWith((ref) async => household),
+            remindersProvider.overrideWith(
+              (ref) => Stream.value(const [
+                ReminderSchedule(id: 'a', weekdays: 127, hour: 19, minute: 30),
+              ]),
+            ),
+          ],
+          child: const MaterialApp(home: HouseholdPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Agregar recordatorio'), 300);
+      await tester.pumpAndSettle();
+
+      expect(find.text('19:30'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('its back button returns to the previous screen', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentHouseholdProvider.overrideWith((ref) async => null),
+          remindersProvider.overrideWith(
+            (ref) => Stream.value(const <ReminderSchedule>[]),
+          ),
+        ],
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const HouseholdPage()),
+              ),
+              child: const Text('abrir'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('abrir'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('abrir'), findsOneWidget);
+    expect(find.text('Tu hogar'), findsNothing);
   });
 }

@@ -8,9 +8,10 @@ abstract interface class GroceryRepository {
   Future<Product> addProduct(
     String name,
     int lastsDays, {
-    Uint8List? imagePng,
+    Uint8List? stickerSvg,
   });
   Future<void> updateProduct(String id, {String? name, int? lastsDays});
+  Future<void> updateSticker(String id, Uint8List stickerSvg);
   Future<void> markBought(String id);
   Future<void> markEmpty(String id);
   Future<void> deleteProduct(String id);

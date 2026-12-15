@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../../core/theme/cafe_theme.dart';
+import '../../../../core/widgets/cafe_button.dart';
+import '../../../../core/widgets/cafe_panel.dart';
 import '../../domain/entities/reminder_schedule.dart';
 import '../providers/reminder_providers.dart';
 
@@ -72,54 +75,64 @@ class ReminderSettingsSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final reminders = ref.watch(remindersProvider);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return CafePanel(
+      icon: Icons.notifications,
+      title: 'Recordatorios de compras',
       children: [
-        const SizedBox(height: 28),
-        Text(
-          'Recordatorios de compras',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 4),
         const Text(
           'Elegí los días y la hora. Se avisa solo si hay productos para comprar.',
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         reminders.when(
           loading: () => const Center(child: CircularProgressIndicator()),
           error: (error, _) =>
               Text('No se pudieron cargar los recordatorios: $error'),
           data: (items) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               for (final reminder in items)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(reminder.timeLabel),
-                  subtitle: Text(
-                    _weekdaySummary(reminder.weekdays),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  onTap: () => _editReminder(context, ref, reminder),
-                  trailing: IconButton(
-                    tooltip: 'Borrar recordatorio',
-                    onPressed: () =>
-                        _deleteReminder(context, ref, reminder.id),
-                    icon: const Icon(Icons.delete_outline),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Material(
+                    color: CafeColors.cream,
+                    clipBehavior: Clip.antiAlias,
+                    shape: RoundedRectangleBorder(
+                      side: const BorderSide(
+                        color: CafeColors.creamEdge,
+                        width: 2,
+                      ),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.only(left: 12, right: 4),
+                      title: Text(
+                        reminder.timeLabel,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      subtitle: Text(
+                        _weekdaySummary(reminder.weekdays),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () => _editReminder(context, ref, reminder),
+                      trailing: IconButton(
+                        tooltip: 'Borrar recordatorio',
+                        onPressed: () =>
+                            _deleteReminder(context, ref, reminder.id),
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                    ),
                   ),
                 ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  onPressed: () => _editReminder(context, ref),
-                  icon: const Icon(Icons.add_alarm),
-                  label: const Text('Agregar recordatorio'),
-                ),
+              CafeButton(
+                icon: Icons.add_alarm,
+                label: 'Agregar recordatorio',
+                onPressed: () => _editReminder(context, ref),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 10),
         Text(
           'Abrí la app de vez en cuando para actualizar los próximos avisos.',
           style: Theme.of(context).textTheme.bodySmall,
@@ -180,6 +193,7 @@ class _ReminderEditorDialogState extends State<_ReminderEditorDialog> {
               const SizedBox(height: 8),
               Wrap(
                 spacing: 6,
+                runSpacing: 4,
                 children: [
                   for (var index = 0;
                       index < widget.weekdayNames.length;

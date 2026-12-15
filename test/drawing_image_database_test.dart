@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -5,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:no_se_que_hay_en_la_heladera/core/database/app_database.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/drawing_image_storage.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/repositories/sqlite_grocery_repository.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/repositories/sqlite_sticker_placement_repository.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/entities/sticker_placement.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_data_store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -59,20 +62,48 @@ void main() {
     addTearDown(appDatabase.close);
     final columns =
         await appDatabase.database.rawQuery('PRAGMA table_info(product)');
-    expect(columns.map((column) => column['name']), contains('image_src'));
+    expect(
+      columns.map((column) => column['name']),
+      containsAll(['image_src', 'image_updated_at']),
+    );
     final reminderColumns = await appDatabase.database
         .rawQuery('PRAGMA table_info(reminder_schedule)');
     expect(
         reminderColumns.map((column) => column['name']), contains('weekdays'));
+    expect(await SqliteStickerPlacementRepository(appDatabase).load(), isEmpty);
     final row = (await appDatabase.database.query('product')).single;
     expect(row['name'], 'Leche');
     expect(row['image_src'], isNull);
   });
 
+  test('placements are saved on this phone without starting a sync', () async {
+    final database = await AppDatabase.open(
+      databasePath: '${temporaryDirectory.path}/placements.sqlite',
+    );
+    addTearDown(database.close);
+    var notified = false;
+    final subscription = database.changes.listen((_) => notified = true);
+    addTearDown(subscription.cancel);
+    final repository = SqliteStickerPlacementRepository(database);
+    const milk = StickerPlacement(
+      position: Offset(12.5, 300),
+      scale: 1.75,
+      rotation: -0.5,
+    );
+    const bread = StickerPlacement(position: Offset(80, 40));
+
+    await repository.save({'milk': bread, 'bread': bread});
+    await repository.save({'milk': milk});
+
+    expect(await repository.load(), {'milk': milk, 'bread': bread});
+    expect(notified, isFalse);
+    expect((await SyncDataStore(database).snapshotAfter(0)).changes, isEmpty);
+  });
+
   test('local soft-deletion keeps shared image until last active reference',
       () async {
     final storage = _storage(temporaryDirectory);
-    final imageSrc = await storage.savePng(Uint8List.fromList([1, 2, 3]));
+    final imageSrc = await storage.save(Uint8List.fromList([1, 2, 3]));
     final database = await AppDatabase.open(
       databasePath: '${temporaryDirectory.path}/shared.sqlite',
     );
@@ -83,7 +114,7 @@ void main() {
     final repository = SqliteGroceryRepository(database, imageStorage: storage);
 
     await repository.deleteProduct('one');
-    expect(await storage.resolve(imageSrc), isNotNull);
+    expect(await storage.read(imageSrc), isNotNull);
     expect(
       (await database.database.query(
         'product',
@@ -95,14 +126,14 @@ void main() {
     );
 
     await repository.deleteProduct('two');
-    expect(await storage.resolve(imageSrc), isNull);
+    expect(await storage.read(imageSrc), isNull);
     expect(await database.database.query('product'), hasLength(2));
   });
 
   test('sync tombstone preserves the row and cleans its unshared drawing',
       () async {
     final storage = _storage(temporaryDirectory);
-    final imageSrc = await storage.savePng(Uint8List.fromList([8, 7, 6]));
+    final imageSrc = await storage.save(Uint8List.fromList([8, 7, 6]));
     final database = await AppDatabase.open(
       databasePath: '${temporaryDirectory.path}/sync.sqlite',
     );
@@ -138,10 +169,74 @@ void main() {
       },
     );
 
-    expect(await storage.resolve(imageSrc), isNull);
+    expect(await storage.read(imageSrc), isNull);
     final tombstone = (await database.database.query('product')).single;
     expect(tombstone['deleted_at'], 2);
     expect(tombstone['image_src'], imageSrc);
+  });
+
+  test('changing a sticker replaces its file and beats a clock that is ahead',
+      () async {
+    final storage = _storage(temporaryDirectory);
+    final oldSrc = await storage.save(Uint8List.fromList([1, 2, 3]));
+    final database = await AppDatabase.open(
+      databasePath: '${temporaryDirectory.path}/change.sqlite',
+    );
+    addTearDown(database.close);
+    await database.database.insert('household', {'id': 'home', 'name': 'Casa'});
+    await _insertProduct(database, 'milk', oldSrc);
+    final future = DateTime.now()
+        .add(const Duration(hours: 1))
+        .toUtc()
+        .millisecondsSinceEpoch;
+    await database.database.update('product', {'image_updated_at': future});
+    final repository = SqliteGroceryRepository(database, imageStorage: storage);
+
+    await repository.updateSticker('milk', _svg);
+
+    final row = (await database.database.query('product')).single;
+    expect(await storage.read(row['image_src'] as String?), _svg);
+    expect(row['image_updated_at'], future + 1);
+    expect(row['updated_at'], 1);
+    expect(await storage.read(oldSrc), isNull);
+
+    final sequence = row['seq'];
+    await repository.updateSticker('milk', _svg);
+    expect((await database.database.query('product')).single['seq'], sequence);
+  });
+
+  test('a newer sticker from another phone replaces the local one', () async {
+    final storage = _storage(temporaryDirectory);
+    final oldSrc = await storage.save(Uint8List.fromList([1, 2, 3]));
+    final newSrc = await storage.save(_svg);
+    final database = await AppDatabase.open(
+      databasePath: '${temporaryDirectory.path}/incoming.sqlite',
+    );
+    addTearDown(database.close);
+    await database.database.insert('household', {'id': 'home', 'name': 'Casa'});
+    await _insertProduct(database, 'milk', oldSrc);
+    final local = (await database.database.query('product')).single;
+
+    await SyncDataStore(database, imageStorage: storage).applyResponse(
+      peerId: 'remote-device',
+      peerAddress: '192.168.1.3',
+      sentThrough: 0,
+      response: {
+        'cursor': 2,
+        'changes': [
+          {
+            'table': 'product',
+            'row': {...local, 'image_src': newSrc, 'image_updated_at': 5},
+          },
+        ],
+      },
+    );
+
+    final row = (await database.database.query('product')).single;
+    expect(row['image_src'], newSrc);
+    expect(row['image_updated_at'], 5);
+    expect(await storage.read(newSrc), _svg);
+    expect(await storage.read(oldSrc), isNull);
   });
 
   test('manifest snapshot is read-only and does not advance peer cursors',
@@ -163,6 +258,8 @@ void main() {
     expect((await database.database.query('product')).single['seq'], 1);
   });
 }
+
+final _svg = utf8.encode('<svg></svg>');
 
 DrawingImageStorage _storage(Directory directory) =>
     DrawingImageStorage(documentsDirectory: () async => directory);

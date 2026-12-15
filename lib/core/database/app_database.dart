@@ -20,7 +20,7 @@ class AppDatabase {
         path.join(await getDatabasesPath(), 'heladera.sqlite');
     final database = await openDatabase(
       dbPath,
-      version: 3,
+      version: 5,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, version) async {
         await db.execute('''
@@ -51,7 +51,8 @@ class AppDatabase {
             deleted_at INTEGER,
             seq INTEGER NOT NULL,
             last_writer_member_id TEXT NOT NULL DEFAULT '',
-            image_src TEXT
+            image_src TEXT,
+            image_updated_at INTEGER
           )
         ''');
         await db.execute('''
@@ -76,6 +77,7 @@ class AppDatabase {
             minute INTEGER NOT NULL
           )
         ''');
+        await _createStickerPlacement(db);
         await db.execute(
           "INSERT INTO local_state(key, value) VALUES('seq_counter', '0')",
         );
@@ -94,10 +96,28 @@ class AppDatabase {
             )
           ''');
         }
+        if (oldVersion < 4) {
+          await db.execute(
+            'ALTER TABLE product ADD COLUMN image_updated_at INTEGER',
+          );
+        }
+        if (oldVersion < 5) await _createStickerPlacement(db);
       },
     );
     return AppDatabase(database);
   }
+
+  /// There is no foreign key to `product` because sync replaces product rows,
+  /// which would count as deleting them.
+  static Future<void> _createStickerPlacement(Database db) => db.execute('''
+        CREATE TABLE sticker_placement (
+          product_id TEXT PRIMARY KEY,
+          x REAL NOT NULL,
+          y REAL NOT NULL,
+          scale REAL NOT NULL,
+          rotation REAL NOT NULL
+        )
+      ''');
 
   Stream<void> get changes => _changes.stream;
 

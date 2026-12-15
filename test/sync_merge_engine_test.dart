@@ -9,6 +9,7 @@ Map<String, Object?> row({
   int? emptiedAt,
   int? deletedAt,
   String? imageSrc,
+  int? imageUpdatedAt,
   int lastsDays = 3,
 }) =>
     {
@@ -22,6 +23,7 @@ Map<String, Object?> row({
       'deleted_at': deletedAt,
       'last_writer_member_id': writer,
       'image_src': imageSrc,
+      'image_updated_at': imageUpdatedAt,
     };
 
 void main() {
@@ -69,7 +71,7 @@ void main() {
       expect(twice, once);
     });
 
-    test('keeps an existing image and adopts an incoming image only once', () {
+    test('keeps an untimed local image and adopts one it lacks', () {
       final fromPeer = row(
         name: 'Leche',
         updatedAt: 2,
@@ -96,5 +98,79 @@ void main() {
         'drawings/${'a' * 64}.png',
       );
     });
+
+    test('the newest sticker wins in any order, apart from other edits', () {
+      final rows = [
+        row(
+          name: 'Nombre más nuevo',
+          updatedAt: 9,
+          writer: 'a',
+          imageSrc: 'drawings/${'c' * 64}.png',
+        ),
+        row(
+          name: 'Leche',
+          updatedAt: 1,
+          writer: 'b',
+          imageSrc: 'drawings/${'a' * 64}.svg',
+          imageUpdatedAt: 20,
+        ),
+        row(
+          name: 'Leche',
+          updatedAt: 2,
+          writer: 'c',
+          imageSrc: 'drawings/${'b' * 64}.svg',
+          imageUpdatedAt: 10,
+        ),
+        // A phone that doesn't hold the file sends the row without it.
+        row(name: 'Leche', updatedAt: 8, writer: 'd'),
+      ];
+      Map<String, Object?> merge(List<int> order) => order
+          .map((index) => rows[index])
+          .reduce((local, incoming) =>
+              SyncMergeEngine.mergeProduct(local: local, incoming: incoming));
+
+      for (final order in _permutations([0, 1, 2, 3])) {
+        final merged = merge(order);
+        expect(merged['image_src'], 'drawings/${'a' * 64}.svg');
+        expect(merged['image_updated_at'], 20);
+        expect(merged['name'], 'Nombre más nuevo');
+        expect(merge([...order, ...order]), merged);
+      }
+    });
+
+    test('stickers changed at the same instant settle on the same one', () {
+      final first = row(
+        name: 'Leche',
+        updatedAt: 1,
+        writer: 'a',
+        imageSrc: 'drawings/${'a' * 64}.svg',
+        imageUpdatedAt: 10,
+      );
+      final second = row(
+        name: 'Leche',
+        updatedAt: 1,
+        writer: 'a',
+        imageSrc: 'drawings/${'b' * 64}.svg',
+        imageUpdatedAt: 10,
+      );
+
+      expect(
+        SyncMergeEngine.mergeProduct(local: first, incoming: second),
+        SyncMergeEngine.mergeProduct(local: second, incoming: first),
+      );
+    });
   });
+}
+
+Iterable<List<int>> _permutations(List<int> items) sync* {
+  if (items.length < 2) {
+    yield items;
+    return;
+  }
+  for (final item in items) {
+    for (final rest
+        in _permutations(items.where((other) => other != item).toList())) {
+      yield [item, ...rest];
+    }
+  }
 }

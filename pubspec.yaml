@@ -19,7 +19,6 @@ dependencies:
   mobile_scanner: ^6.0.2
   nsd: ^5.0.1
   path_provider: ^2.1.6
-  flutter_drawing_board: 1.0.1+2
   flutter_svg: ^2.2.0
   flutter_local_notifications: 18.0.1
   flutter_timezone: 1.0.8
@@ -35,6 +34,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icons/background/
+  shaders:
+    - assets/shaders/sticker_shine.frag
   fonts:
     - family: ShortStack
       fonts:

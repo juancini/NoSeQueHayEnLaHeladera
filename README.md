@@ -36,15 +36,24 @@ repositorios Dart locales, nunca mediante HTTP.
 
 - Productos persistidos localmente en SQLite, disponibles sin conexión.
 - Lista de compras derivada al consultar: nunca comprado, vencido o marcado vacío.
-- Acciones rápidas para marcar comprado, vacío o eliminar; productos faltantes aparecen primero.
+- Acciones rápidas para marcar comprado, vacío o eliminar.
+- Tablero de stickers: se mueven, giran y cambian de tamaño libremente, sin
+  superponerse entre sí ni con los nombres. Cada teléfono guarda su propio orden.
+- Glitter y brillo de plástico opcionales en cada sticker, que reaccionan a la misma
+  luz al moverlos, girarlos o desplazar el tablero.
+- Stickers dibujados en la app y guardados como SVG: cada contorno se cierra y se
+  rellena solo, y se muestran con un borde blanco recortado. Se pueden cambiar
+  después y se sincronizan; todos los teléfonos del hogar necesitan esta versión
+  para volver a sincronizar entre sí.
 - Duración sugerida de 3, 5 o 7 días, o un valor personalizado.
 - Recordatorios locales configurables por días y hora; avisan solo cuando hay
   productos faltantes y sus ajustes no se sincronizan entre teléfonos.
 - Creación de hogar e invitación/unión mediante QR con secreto aleatorio de 32 bytes.
 - Sincronización bidireccional HTTP autenticada con HMAC-SHA256 sobre la red local;
   descubrimiento automático de teléfonos del mismo hogar y sincronización mientras
-  ambas apps están activas en la misma red local. El ingreso manual de IP queda
-  disponible como alternativa de diagnóstico.
+  ambas apps están activas en la misma red local. Arranca sola al abrir la app y
+  se recupera si algo falla. El ingreso manual de IP queda disponible como
+  alternativa de diagnóstico.
 
 El intercambio de filas agrega un cursor local al protocolo para confirmar el cursor
 de cambios enviados. Al volver a primer plano se reanuda la búsqueda de pares; las

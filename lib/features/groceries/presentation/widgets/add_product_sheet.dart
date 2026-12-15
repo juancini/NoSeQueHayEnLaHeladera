@@ -3,8 +3,12 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../providers/grocery_providers.dart';
+import '../../data/sticker_svg.dart';
+import '../../domain/entities/sticker_drawing.dart';
 import '../pages/draw_product_image_page.dart';
+import '../providers/grocery_providers.dart';
+import 'sticker_effects_overlay.dart';
+import 'sticker_painter.dart';
 
 class AddProductSheet extends ConsumerStatefulWidget {
   const AddProductSheet({super.key});
@@ -19,7 +23,8 @@ class _AddProductSheetState extends ConsumerState<AddProductSheet> {
   final _customDaysController = TextEditingController();
   int? _selectedDays = 3;
   bool _saving = false;
-  Uint8List? _imagePng;
+  Uint8List? _stickerSvg;
+  StickerDrawing? _sticker;
   static const _suggestions = [3, 5, 7];
 
   @override
@@ -41,7 +46,7 @@ class _AddProductSheetState extends ConsumerState<AddProductSheet> {
       await ref.read(groceryRepositoryProvider).addProduct(
             _nameController.text,
             _days!,
-            imagePng: _imagePng,
+            stickerSvg: _stickerSvg,
           );
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
@@ -57,9 +62,15 @@ class _AddProductSheetState extends ConsumerState<AddProductSheet> {
 
   Future<void> _drawImage() async {
     final image = await Navigator.of(context).push<Uint8List>(
-      MaterialPageRoute(builder: (_) => const DrawProductImagePage()),
+      MaterialPageRoute(
+        builder: (_) => DrawProductImagePage(initialDrawing: _sticker),
+      ),
     );
-    if (mounted && image != null) setState(() => _imagePng = image);
+    if (!mounted || image == null) return;
+    setState(() {
+      _stickerSvg = image;
+      _sticker = StickerSvg.decode(image);
+    });
   }
 
   @override
@@ -95,6 +106,7 @@ class _AddProductSheetState extends ConsumerState<AddProductSheet> {
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
+                runSpacing: 4,
                 children: [
                   for (final days in _suggestions)
                     ChoiceChip(
@@ -125,22 +137,23 @@ class _AddProductSheetState extends ConsumerState<AddProductSheet> {
               const SizedBox(height: 16),
               OutlinedButton.icon(
                 onPressed: _saving ? null : _drawImage,
-                icon: Icon(_imagePng == null ? Icons.draw_outlined : Icons.image),
+                icon: Icon(_sticker == null ? Icons.draw_outlined : Icons.image),
                 label: Text(
-                  _imagePng == null
+                  _sticker == null
                       ? 'Dibujar imagen (opcional)'
                       : 'Cambiar dibujo',
                 ),
               ),
-              if (_imagePng != null) ...[
+              if (_sticker case final sticker?) ...[
                 const SizedBox(height: 8),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.memory(
-                    _imagePng!,
-                    width: 64,
-                    height: 64,
-                    fit: BoxFit.cover,
+                SizedBox.square(
+                  dimension: 80,
+                  child: CustomPaint(
+                    painter: StickerPainter(sticker),
+                    child: StickerEffectsOverlay(
+                      drawing: sticker,
+                      effects: sticker.effects,
+                    ),
                   ),
                 ),
               ],

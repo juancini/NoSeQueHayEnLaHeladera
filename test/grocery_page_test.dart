@@ -3,11 +3,18 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/sticker_svg.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/entities/product.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/entities/sticker_placement.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/repositories/grocery_repository.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/repositories/sticker_placement_repository.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/sticker_board_layout.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/pages/grocery_page.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/providers/grocery_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/widgets/cafe_counter.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/widgets/product_tile.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/widgets/sticker_board.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/widgets/sticker_outline.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/household.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/member.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/repositories/household_repository.dart';
@@ -18,6 +25,8 @@ class _GroceryRepository implements GroceryRepository {
   String? updatedName;
   String? boughtProductId;
   String? emptiedProductId;
+  String? restickeredProductId;
+  Uint8List? stickerSvg;
 
   @override
   Stream<List<Product>> watchProducts() => Stream.value(const []);
@@ -27,13 +36,19 @@ class _GroceryRepository implements GroceryRepository {
 
   @override
   Future<Product> addProduct(String name, int lastsDays,
-          {Uint8List? imagePng}) =>
+          {Uint8List? stickerSvg}) =>
       throw UnimplementedError();
 
   @override
   Future<void> updateProduct(String id, {String? name, int? lastsDays}) async {
     updatedProductId = id;
     updatedName = name;
+  }
+
+  @override
+  Future<void> updateSticker(String id, Uint8List stickerSvg) async {
+    restickeredProductId = id;
+    this.stickerSvg = stickerSvg;
   }
 
   @override
@@ -48,6 +63,40 @@ class _GroceryRepository implements GroceryRepository {
 
   @override
   Future<void> deleteProduct(String id) => throw UnimplementedError();
+}
+
+/// A product tile on its own, sized like on the board.
+class _ProductTileHost extends StatelessWidget {
+  const _ProductTileHost(this.product);
+
+  final Product product;
+
+  @override
+  Widget build(BuildContext context) {
+    final sticker = PlacedSticker(
+      StickerBody(outline: placeholderOutline, labelSize: const Size(60, 16)),
+      const StickerPlacement(position: Offset(200, 200)),
+    );
+    return SizedBox.fromSize(
+      size: sticker.bounds.size,
+      child: ProductTile(
+        product: product,
+        sticker: sticker,
+        unit: 1,
+        labelStyle: const TextStyle(fontSize: 12),
+        textScaler: TextScaler.noScaling,
+        onArrange: () {},
+      ),
+    );
+  }
+}
+
+class _PlacementRepository implements StickerPlacementRepository {
+  @override
+  Future<Map<String, StickerPlacement>> load() async => {};
+
+  @override
+  Future<void> save(Map<String, StickerPlacement> placements) async {}
 }
 
 class _HouseholdRepository implements HouseholdRepository {
@@ -110,11 +159,7 @@ void main() {
         child: const MaterialApp(
           home: Scaffold(
             body: Center(
-              child: SizedBox(
-                width: 90,
-                height: 90,
-                child: ProductTile(product: product),
-              ),
+              child: _ProductTileHost(product),
             ),
           ),
         ),
@@ -145,6 +190,49 @@ void main() {
     expect(find.text('Cambiar nombre'), findsNothing);
   });
 
+  testWidgets('changes the sticker of an existing product', (tester) async {
+    final repository = _GroceryRepository();
+    const product = Product(
+      id: 'milk-id',
+      name: 'Leche',
+      lastsDays: 5,
+      updatedAt: 0,
+      sequence: 0,
+      lastWriterMemberId: '',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          groceryRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: _ProductTileHost(product),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.longPress(find.byType(ProductTile));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cambiar dibujo'));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byKey(const ValueKey('sticker-canvas')),
+      const Offset(60, 0),
+    );
+    await tester.pump();
+    await tester.ensureVisible(find.text('Usar dibujo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Usar dibujo'));
+    await tester.pumpAndSettle();
+
+    expect(repository.restickeredProductId, 'milk-id');
+    expect(StickerSvg.decode(repository.stickerSvg!).shapes, hasLength(1));
+  });
+
   testWidgets('a short tap marks a product as bought', (tester) async {
     final repository = _GroceryRepository();
     const product = Product(
@@ -164,11 +252,7 @@ void main() {
         child: const MaterialApp(
           home: Scaffold(
             body: Center(
-              child: SizedBox(
-                width: 90,
-                height: 90,
-                child: ProductTile(product: product),
-              ),
+              child: _ProductTileHost(product),
             ),
           ),
         ),
@@ -188,7 +272,7 @@ void main() {
     expect(repository.emptiedProductId, isNull);
   });
 
-  testWidgets('products are shown in a scrollable four-column grid',
+  testWidgets('new products fill a scrollable board in four columns',
       (tester) async {
     final products = List.generate(
       32,
@@ -207,6 +291,8 @@ void main() {
         overrides: [
           groceryRepositoryProvider.overrideWithValue(_GroceryRepository()),
           householdRepositoryProvider.overrideWithValue(_HouseholdRepository()),
+          stickerPlacementRepositoryProvider
+              .overrideWithValue(_PlacementRepository()),
           productsProvider.overrideWith((ref) => Stream.value(products)),
         ],
         child: const MaterialApp(home: GroceryPage()),
@@ -214,21 +300,65 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final grid = tester.widget<GridView>(find.byType(GridView));
-    expect(
-      (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
-          .crossAxisCount,
-      4,
-    );
-    expect(find.text('Producto 31'), findsNothing);
+    Offset position(int index) =>
+        tester.getCenter(find.text('Producto $index'));
+    expect(position(3).dy, position(0).dy);
+    expect(position(4).dy, greaterThan(position(0).dy));
+    expect(position(4).dx, closeTo(position(0).dx, 1));
+    expect(position(31).dy, greaterThan(600));
 
-    await tester.scrollUntilVisible(
-      find.text('Producto 31'),
-      300,
-      scrollable: find.byType(Scrollable),
-    );
+    await tester.ensureVisible(find.text('Producto 31'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Producto 31'), findsOneWidget);
+    expect(position(31).dy, lessThan(600));
+  });
+
+  testWidgets('the whole screen fits narrow phones and large text',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          groceryRepositoryProvider.overrideWithValue(_GroceryRepository()),
+          stickerPlacementRepositoryProvider
+              .overrideWithValue(_PlacementRepository()),
+          productsProvider.overrideWith(
+            (ref) => Stream.value(const [
+              Product(
+                id: 'milk-id',
+                name: 'Leche',
+                lastsDays: 5,
+                updatedAt: 0,
+                sequence: 0,
+                lastWriterMemberId: '',
+              ),
+            ]),
+          ),
+          currentHouseholdProvider.overrideWith(
+            (ref) async => const Household(
+              id: 'home',
+              name: 'La casa de la abuela y todos los primos',
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: GroceryPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // The buttons are outside the board, so they can't cover a sticker.
+    expect(
+      tester.getRect(find.byType(StickerBoard)).bottom,
+      lessThanOrEqualTo(tester.getRect(find.byType(CafeCounter)).top),
+    );
+    await tester.tap(find.text('Acomodar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Listo'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

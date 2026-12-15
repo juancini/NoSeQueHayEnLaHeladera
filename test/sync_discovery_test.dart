@@ -76,7 +76,7 @@ void main() {
     );
     expect(
       DiscoveredSyncPeer.parse(
-        service(version: '3'),
+        service(version: '4'),
         householdHash: householdHash,
         localMemberId: localMemberId,
       ),
@@ -84,8 +84,8 @@ void main() {
     );
   });
 
-  test('accepts both the legacy peer advertisement and image sync version', () {
-    for (final version in ['1', '2']) {
+  test('accepts older peer advertisements and the current sync version', () {
+    for (final version in ['1', '2', '3']) {
       expect(
         DiscoveredSyncPeer.parse(
           service(version: version),

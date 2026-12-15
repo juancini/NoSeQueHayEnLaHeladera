@@ -1,10 +1,14 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../../../core/theme/cafe_theme.dart';
+import '../../../../core/widgets/cafe_button.dart';
+import '../../../../core/widgets/cafe_panel.dart';
+import '../../../../core/widgets/cafe_sign.dart';
 import '../../../sync/data/sync_service.dart';
 import '../../../sync/presentation/providers/sync_providers.dart';
 import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
@@ -23,10 +27,7 @@ class HouseholdPage extends ConsumerStatefulWidget {
 
 class _HouseholdPageState extends ConsumerState<HouseholdPage> {
   final _addressController = TextEditingController();
-  bool _serverRunning = false;
   bool _syncing = false;
-  SyncState _syncState = SyncState.idle;
-  StreamSubscription<SyncState>? _syncStateSubscription;
 
   @override
   void initState() {
@@ -42,7 +43,6 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
   @override
   void dispose() {
     _addressController.dispose();
-    unawaited(_syncStateSubscription?.cancel());
     super.dispose();
   }
 
@@ -190,55 +190,6 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     }
   }
 
-  Future<void> _startSyncServer() async {
-    try {
-      final service = ref.read(syncServiceProvider);
-      await service.start();
-      await _syncStateSubscription?.cancel();
-      _syncStateSubscription = service.states.listen((state) {
-        if (mounted) setState(() => _syncState = state);
-      });
-      if (mounted) {
-        setState(() {
-          _serverRunning = service.isRunning;
-          _syncState = service.state;
-        });
-      }
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('No se pudo iniciar el servidor local: $error')),
-        );
-      }
-    }
-  }
-
-  Future<void> _stopSyncServer() async {
-    try {
-      final service = ref.read(syncServiceProvider);
-      await service.stop();
-      if (mounted) {
-        setState(() {
-          _serverRunning = service.isRunning;
-          _syncState = service.state;
-        });
-      }
-    } catch (error) {
-      if (mounted) {
-        final service = ref.read(syncServiceProvider);
-        setState(() {
-          _serverRunning = service.isRunning;
-          _syncState = service.state;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('No se pudo detener la sincronización: $error')),
-        );
-      }
-    }
-  }
-
   Future<void> _syncWithAddress() async {
     final address = InternetAddress.tryParse(_addressController.text.trim());
     if (address == null ||
@@ -261,16 +212,12 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
         ),
       );
       if (mounted) {
-        setState(() => _syncState = service.state);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Lista sincronizada')),
         );
       }
     } catch (error) {
       if (mounted) {
-        if (ref.exists(syncServiceProvider)) {
-          setState(() => _syncState = ref.read(syncServiceProvider).state);
-        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('No se pudo sincronizar: $error')),
         );
@@ -284,12 +231,14 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     setState(() => _syncing = true);
     try {
       final service = ref.read(syncServiceProvider);
-      await service.syncNow();
-      if (mounted) setState(() => _syncState = service.state);
+      if (service.isRunning) {
+        await service.syncNow();
+      } else {
+        // The card shows whether it worked.
+        await ref.read(autoSyncProvider).retry();
+      }
     } catch (error) {
       if (mounted) {
-        final service = ref.read(syncServiceProvider);
-        setState(() => _syncState = service.state);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('No se pudo sincronizar: $error')),
         );
@@ -315,193 +264,277 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
   @override
   Widget build(BuildContext context) {
     final household = ref.watch(currentHouseholdProvider);
-    return Scaffold(
-      appBar: AppBar(title: const Text('Tu hogar')),
-      body: household.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, _) =>
-            Center(child: Text('No se pudo cargar el hogar: $error')),
-        data: (current) {
-          final syncService = ref.exists(syncServiceProvider)
-              ? ref.watch(syncServiceProvider)
-              : null;
-          final serverRunning =
-              _serverRunning || (syncService?.isRunning ?? false);
-          return ListView(
-            padding: const EdgeInsets.all(20),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.dark,
+      child: Scaffold(
+        body: SafeArea(
+          bottom: false,
+          child: Column(
             children: [
-              const Icon(Icons.home_outlined, size: 56),
-              const SizedBox(height: 12),
-              Text(
-                current?.name ?? 'Compartí la lista de compras',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.headlineSmall,
+              _Header(
+                name: household.when(
+                  data: (current) => current?.name,
+                  loading: () => null,
+                  error: (_, __) => null,
+                ),
               ),
-              const SizedBox(height: 8),
-              Text(
-                current == null
-                    ? 'Creá un hogar o sumate con una invitación QR para agregar productos. Los productos existentes siguen disponibles sin conexión.'
-                    : 'La lista queda guardada en este teléfono. Activá la red local en ambos teléfonos para sincronizar.',
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 24),
-              if (current == null) ...[
-                FilledButton.icon(
-                  onPressed: () => _createHousehold(context, ref),
-                  icon: const Icon(Icons.add_home_outlined),
-                  label: const Text('Crear un hogar'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => _joinHousehold(context, ref),
-                  icon: const Icon(Icons.qr_code_scanner),
-                  label: const Text('Escanear invitación'),
-                ),
-                TextButton.icon(
-                  onPressed: () => _pasteInvite(context, ref),
-                  icon: const Icon(Icons.content_paste),
-                  label: const Text('Pegar código de invitación'),
-                ),
-              ] else ...[
-                FilledButton.icon(
-                  onPressed: () => _showInvite(context, ref),
-                  icon: const Icon(Icons.qr_code_2),
-                  label: const Text('Invitar a alguien'),
-                ),
-                const SizedBox(height: 28),
-                Text('Sincronización en red local',
-                    style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 8),
-                const Text(
-                  'Con ambos teléfonos en la misma red y la app abierta, '
-                  'la sincronización se realiza automáticamente.',
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 8),
-                StreamBuilder<SyncState>(
-                  stream:
-                      syncService?.states ?? const Stream<SyncState>.empty(),
-                  initialData: syncService?.state ?? _syncState,
-                  builder: (context, snapshot) {
-                    final state =
-                        snapshot.data ?? syncService?.state ?? _syncState;
-                    final status = !serverRunning
-                        ? 'Activá la sincronización en ambos teléfonos.'
-                        : switch (state.phase) {
-                            SyncPhase.starting => 'Iniciando sincronización…',
-                            SyncPhase.searching =>
-                              'Buscando teléfonos del hogar…',
-                            SyncPhase.syncing => 'Sincronizando…',
-                            SyncPhase.synced =>
-                              state.message ?? 'Lista sincronizada',
-                            SyncPhase.discoveryUnavailable => state.message ??
-                                'Búsqueda automática no disponible.',
-                            SyncPhase.error =>
-                              state.message ?? 'No se pudo sincronizar.',
-                            SyncPhase.idle => 'Sincronización desactivada.',
-                          };
-                    final lastSyncedAt = state.lastSyncedAt;
-                    final lastSyncedText = lastSyncedAt == null
-                        ? null
-                        : 'Última sincronización exitosa: '
-                            '${MaterialLocalizations.of(context).formatTimeOfDay(
-                            TimeOfDay.fromDateTime(lastSyncedAt),
-                          )}.';
-                    return Column(
-                      children: [
-                        Text(status, textAlign: TextAlign.center),
-                        if (lastSyncedText != null) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            lastSyncedText,
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
+              Expanded(
+                child: household.when(
+                  loading: () =>
+                      const Center(child: CircularProgressIndicator()),
+                  error: (error, _) => Center(
+                    child: Text('No se pudo cargar el hogar: $error'),
+                  ),
+                  data: (current) => ListView(
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      6,
+                      14,
+                      20 + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    children: [
+                      if (current == null)
+                        _buildWelcome()
+                      else ...[
+                        _buildInvite(),
+                        const SizedBox(height: 14),
+                        _buildSync(),
                       ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: serverRunning ? _stopSyncServer : _startSyncServer,
-                  icon: Icon(
-                    serverRunning
-                        ? Icons.wifi_tethering_off
-                        : Icons.wifi_tethering,
-                  ),
-                  label: Text(
-                    serverRunning
-                        ? 'Desactivar sincronización'
-                        : 'Activar este teléfono',
+                      const SizedBox(height: 14),
+                      const ReminderSettingsSection(),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 8),
-                FilledButton.icon(
-                  onPressed: !serverRunning || _syncing ? null : _syncNow,
-                  icon: _syncing
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.sync),
-                  label:
-                      Text(_syncing ? 'Sincronizando…' : 'Sincronizar ahora'),
-                ),
-                ExpansionTile(
-                  title: const Text('Opciones manuales'),
-                  subtitle:
-                      const Text('Para diagnóstico o si falla la búsqueda'),
-                  tilePadding: EdgeInsets.zero,
-                  children: [
-                    FutureBuilder<List<NetworkInterface>>(
-                      future:
-                          NetworkInterface.list(type: InternetAddressType.IPv4),
-                      builder: (context, snapshot) {
-                        final addresses = snapshot.data
-                                ?.expand((interface) => interface.addresses)
-                                .map((address) => address.address)
-                                .where(_isPrivateAddress)
-                                .toSet()
-                                .toList() ??
-                            const <String>[];
-                        if (addresses.isEmpty) return const SizedBox.shrink();
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            'IP de este teléfono: ${addresses.join(', ')}',
-                          ),
-                        );
-                      },
-                    ),
-                    TextField(
-                      controller: _addressController,
-                      keyboardType: TextInputType.url,
-                      decoration: const InputDecoration(
-                        labelText: 'IP local del otro teléfono',
-                        hintText: '192.168.1.20',
-                        prefixIcon: Icon(Icons.wifi),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    FilledButton.icon(
-                      onPressed: _syncing ? null : _syncWithAddress,
-                      icon: _syncing
-                          ? const SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.sync),
-                      label: Text(
-                        _syncing ? 'Sincronizando…' : 'Sincronizar con esta IP',
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-              const ReminderSettingsSection(),
+              ),
             ],
-          );
-        },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWelcome() => CafePanel(
+        icon: Icons.home_rounded,
+        title: 'Compartí la lista de compras',
+        children: [
+          const Text(
+            'Creá un hogar o sumate con una invitación QR para agregar '
+            'productos. Los productos existentes siguen disponibles sin '
+            'conexión.',
+          ),
+          const SizedBox(height: 12),
+          CafeButton(
+            icon: Icons.add_home,
+            label: 'Crear un hogar',
+            color: CafeButtonColor.leaf,
+            onPressed: () => _createHousehold(context, ref),
+          ),
+          const SizedBox(height: 8),
+          CafeButton(
+            icon: Icons.qr_code_scanner,
+            label: 'Escanear invitación',
+            onPressed: () => _joinHousehold(context, ref),
+          ),
+          const SizedBox(height: 8),
+          CafeButton(
+            icon: Icons.content_paste,
+            label: 'Pegar código de invitación',
+            onPressed: () => _pasteInvite(context, ref),
+          ),
+        ],
+      );
+
+  Widget _buildInvite() => CafePanel(
+        icon: Icons.group,
+        title: 'Personas',
+        children: [
+          const Text('Sumá a alguien mostrándole un código QR.'),
+          const SizedBox(height: 12),
+          CafeButton(
+            icon: Icons.qr_code_2,
+            label: 'Invitar a alguien',
+            color: CafeButtonColor.leaf,
+            onPressed: () => _showInvite(context, ref),
+          ),
+        ],
+      );
+
+  Widget _buildSync() {
+    final state = ref.watch(syncStateProvider).when(
+          data: (state) => state,
+          loading: () => SyncState.idle,
+          error: (_, __) => SyncState.idle,
+        );
+    return CafePanel(
+      icon: Icons.sync,
+      title: 'Sincronización en red local',
+      children: [
+        const Text(
+          'La lista queda guardada en este teléfono. Con ambos teléfonos en la '
+          'misma red y la app abierta, la sincronización se realiza '
+          'automáticamente.',
+        ),
+        const SizedBox(height: 12),
+        _SyncStatus(state: state),
+        const SizedBox(height: 12),
+        CafeButton(
+          icon: Icons.sync,
+          label: _syncing ? 'Sincronizando…' : 'Sincronizar ahora',
+          color: CafeButtonColor.caramel,
+          busy: _syncing,
+          onPressed: _syncing ? null : _syncNow,
+        ),
+        const SizedBox(height: 4),
+        _buildManualSync(),
+      ],
+    );
+  }
+
+  Widget _buildManualSync() => ExpansionTile(
+        title: const Text('Opciones manuales'),
+        subtitle: const Text('Para diagnóstico o si falla la búsqueda'),
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: const EdgeInsets.only(top: 4),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        shape: const Border(),
+        collapsedShape: const Border(),
+        children: [
+          FutureBuilder<List<NetworkInterface>>(
+            future: NetworkInterface.list(type: InternetAddressType.IPv4),
+            builder: (context, snapshot) {
+              final addresses = snapshot.data
+                      ?.expand((interface) => interface.addresses)
+                      .map((address) => address.address)
+                      .where(_isPrivateAddress)
+                      .toSet()
+                      .toList() ??
+                  const <String>[];
+              if (addresses.isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text('IP de este teléfono: ${addresses.join(', ')}'),
+              );
+            },
+          ),
+          TextField(
+            controller: _addressController,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(
+              labelText: 'IP local del otro teléfono',
+              hintText: '192.168.1.20',
+              prefixIcon: Icon(Icons.wifi),
+            ),
+          ),
+          const SizedBox(height: 10),
+          CafeButton(
+            icon: Icons.sync,
+            label: _syncing ? 'Sincronizando…' : 'Sincronizar con esta IP',
+            busy: _syncing,
+            onPressed: _syncing ? null : _syncWithAddress,
+          ),
+        ],
+      );
+}
+
+class _Header extends StatelessWidget {
+  const _Header({required this.name});
+
+  /// Name of the household, or null if there isn't one.
+  final String? name;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (Navigator.of(context).canPop()) ...[
+              SizedBox(
+                width: 56,
+                child: CafeButton(
+                  icon: Icons.arrow_back_rounded,
+                  tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                  height: 62,
+                  fontSize: 18,
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            Expanded(child: CafeSign(title: 'Tu hogar', tag: name)),
+          ],
+        ),
+      );
+}
+
+/// What the sync is doing now, and when it last worked.
+class _SyncStatus extends StatelessWidget {
+  const _SyncStatus({required this.state});
+
+  final SyncState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final (icon, status) = switch (state.phase) {
+      SyncPhase.idle || SyncPhase.starting => (
+          Icons.hourglass_top,
+          'Iniciando sincronización…',
+        ),
+      SyncPhase.searching => (
+          Icons.search,
+          state.message ?? 'Buscando teléfonos del hogar…',
+        ),
+      SyncPhase.syncing => (Icons.sync, 'Sincronizando…'),
+      SyncPhase.synced => (
+          Icons.check_circle,
+          state.message ?? 'Lista sincronizada',
+        ),
+      SyncPhase.discoveryUnavailable => (
+          Icons.warning_amber_rounded,
+          state.message ?? 'Búsqueda automática no disponible.',
+        ),
+      SyncPhase.error => (
+          Icons.error_outline,
+          state.message ?? 'No se pudo sincronizar.',
+        ),
+    };
+    final color = switch (state.phase) {
+      SyncPhase.error => theme.colorScheme.error,
+      SyncPhase.synced => CafeColors.leaf,
+      _ => CafeColors.coffee,
+    };
+    final lastSyncedAt = state.lastSyncedAt;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: CafeColors.cream,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: CafeColors.creamEdge, width: 2),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: color),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(status, style: TextStyle(color: color)),
+                if (lastSyncedAt != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'Última sincronización exitosa: '
+                    '${MaterialLocalizations.of(context).formatTimeOfDay(
+                      TimeOfDay.fromDateTime(lastSyncedAt),
+                    )}.',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

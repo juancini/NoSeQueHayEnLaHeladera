@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:uuid/uuid.dart';
@@ -55,21 +56,16 @@ class SqliteGroceryRepository implements GroceryRepository {
     final rows = await _appDatabase.database.query(
       'product',
       where: 'deleted_at IS NULL',
-      orderBy: 'name COLLATE NOCASE ASC',
+      orderBy: 'name COLLATE NOCASE ASC, id ASC',
     );
-    final products = rows.map(Product.fromMap).toList();
-    products.sort((a, b) {
-      if (a.needsBuying != b.needsBuying) return a.needsBuying ? -1 : 1;
-      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-    });
-    return products;
+    return rows.map(Product.fromMap).toList();
   }
 
   @override
   Future<Product> addProduct(
     String name,
     int lastsDays, {
-    Uint8List? imagePng,
+    Uint8List? stickerSvg,
   }) async {
     final normalizedName = name.trim();
     if (normalizedName.isEmpty) {
@@ -85,7 +81,7 @@ class SqliteGroceryRepository implements GroceryRepository {
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
     final memberId = await _appDatabase.readLocalState('member_id') ?? '';
     final imageSrc =
-        imagePng == null ? null : await _imageStorage.savePng(imagePng);
+        stickerSvg == null ? null : await _imageStorage.save(stickerSvg);
     late Product product;
     await _appDatabase.database.transaction((transaction) async {
       final householdRows = await transaction.query('household', limit: 1);
@@ -108,6 +104,7 @@ class SqliteGroceryRepository implements GroceryRepository {
         'seq': sequence,
         'last_writer_member_id': memberId,
         'image_src': imageSrc,
+        'image_updated_at': imageSrc == null ? null : now,
       };
       await transaction.insert('product', row);
       product = Product.fromMap(row);
@@ -136,6 +133,20 @@ class SqliteGroceryRepository implements GroceryRepository {
   }
 
   @override
+  Future<void> updateSticker(String id, Uint8List stickerSvg) async {
+    final current = await _activeImage(id);
+    final imageSrc = await _imageStorage.save(stickerSvg);
+    if (imageSrc == current.source) return;
+    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+    await _writeProduct(id, {
+      'image_src': imageSrc,
+      // The sticker being replaced may come from a phone whose clock is ahead.
+      'image_updated_at': max(now, (current.updatedAt ?? 0) + 1),
+    });
+    await _deleteImageIfUnused(current.source);
+  }
+
+  @override
   Future<void> markBought(String id) async {
     await _writeProduct(id, {
       'last_bought_at': DateTime.now().toUtc().millisecondsSinceEpoch,
@@ -151,30 +162,40 @@ class SqliteGroceryRepository implements GroceryRepository {
 
   @override
   Future<void> deleteProduct(String id) async {
-    final rows = await _appDatabase.database.query(
-      'product',
-      columns: ['image_src'],
-      where: 'id = ? AND deleted_at IS NULL',
-      whereArgs: [id],
-      limit: 1,
-    );
-    if (rows.isEmpty) throw StateError('No existe el producto solicitado');
-    final imageSrc = rows.first['image_src'] as String?;
+    final image = await _activeImage(id);
     await _writeProduct(
       id,
       {'deleted_at': DateTime.now().toUtc().millisecondsSinceEpoch},
       updateMetadata: true,
     );
-    if (imageSrc != null) {
-      final references = await _appDatabase.database.query(
-        'product',
-        columns: ['id'],
-        where: 'image_src = ? AND deleted_at IS NULL',
-        whereArgs: [imageSrc],
-        limit: 1,
-      );
-      if (references.isEmpty) await _imageStorage.delete(imageSrc);
-    }
+    await _deleteImageIfUnused(image.source);
+  }
+
+  Future<({String? source, int? updatedAt})> _activeImage(String id) async {
+    final rows = await _appDatabase.database.query(
+      'product',
+      columns: ['image_src', 'image_updated_at'],
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) throw StateError('No existe el producto solicitado');
+    return (
+      source: rows.first['image_src'] as String?,
+      updatedAt: rows.first['image_updated_at'] as int?,
+    );
+  }
+
+  Future<void> _deleteImageIfUnused(String? imageSrc) async {
+    if (imageSrc == null) return;
+    final references = await _appDatabase.database.query(
+      'product',
+      columns: ['id'],
+      where: 'image_src = ? AND deleted_at IS NULL',
+      whereArgs: [imageSrc],
+      limit: 1,
+    );
+    if (references.isEmpty) await _imageStorage.delete(imageSrc);
   }
 
   Future<void> _writeProduct(

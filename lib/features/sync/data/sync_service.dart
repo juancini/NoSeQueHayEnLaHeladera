@@ -39,18 +39,22 @@ class SyncState {
 }
 
 class SyncService extends WidgetsBindingObserver {
-  SyncService(this._appDatabase) : _store = SyncDataStore(_appDatabase);
+  SyncService(AppDatabase appDatabase, {DrawingImageStorage? imageStorage})
+      : this._(appDatabase, imageStorage ?? DrawingImageStorage());
+
+  SyncService._(this._appDatabase, this._imageStorage)
+      : _store = SyncDataStore(_appDatabase, imageStorage: _imageStorage);
 
   static const port = 47622;
   static const _maxBodyBytes = 1024 * 1024;
   static const _maxImageBytes = 10 * 1024 * 1024;
-  static const _protocolVersion = 2;
+  static const _protocolVersion = 3;
   static const _clockToleranceMs = 5 * 60 * 1000;
   static const _serviceType = DiscoveredSyncPeer.serviceType;
 
   final AppDatabase _appDatabase;
   final SyncDataStore _store;
-  final DrawingImageStorage _imageStorage = DrawingImageStorage();
+  final DrawingImageStorage _imageStorage;
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 10);
   final _states = StreamController<SyncState>.broadcast();
@@ -77,11 +81,18 @@ class SyncService extends WidgetsBindingObserver {
   SyncState get state => _state;
   bool get isRunning => _server != null;
 
+  /// Starts syncing for the current household. If it is already running, it
+  /// looks for phones again, or restarts if the household changed.
   Future<void> start() {
     if (_startOperation != null) return _startOperation!;
     final operation =
         _start().catchError((Object error, StackTrace stackTrace) {
-      _publish(SyncPhase.error, 'No se pudo activar la sincronización: $error');
+      stderr.writeln('Sync start failed: $error\n$stackTrace');
+      _publish(
+        SyncPhase.error,
+        'No se pudo iniciar la sincronización. '
+        'Se vuelve a intentar sola en un momento.',
+      );
       Error.throwWithStackTrace(error, stackTrace);
     });
     _startOperation = operation;
@@ -90,8 +101,14 @@ class SyncService extends WidgetsBindingObserver {
 
   Future<void> _start() async {
     if (_server != null) {
-      await refreshDiscovery();
-      return;
+      final householdId = await _store.householdId;
+      if (householdId != null &&
+          _householdHashFor(householdId) == _householdHash &&
+          await _appDatabase.readLocalState('member_id') == _memberId) {
+        await refreshDiscovery();
+        return;
+      }
+      await stop();
     }
     final generation = ++_generation;
     _publish(SyncPhase.starting);
@@ -194,15 +211,49 @@ class SyncService extends WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      unawaited(refreshDiscovery());
+      unawaited(_resume());
     } else if (state == AppLifecycleState.paused) {
       unawaited(_pauseDiscovery());
     }
   }
 
+  /// The system can close the server while the app is in the background.
+  Future<void> _resume() async {
+    if (_server == null) return;
+    if (await _isServerReachable()) {
+      await refreshDiscovery();
+      return;
+    }
+    try {
+      await stop();
+      await start();
+    } catch (error, stackTrace) {
+      stderr.writeln('Sync restart failed: $error\n$stackTrace');
+      _publish(
+        SyncPhase.error,
+        'No se pudo reanudar la sincronización. '
+        'Se vuelve a intentar sola en un momento.',
+      );
+    }
+  }
+
+  Future<bool> _isServerReachable() async {
+    try {
+      final socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        port,
+        timeout: const Duration(seconds: 2),
+      );
+      socket.destroy();
+      return true;
+    } on SocketException {
+      return false;
+    }
+  }
+
   Future<void> refreshDiscovery() async {
     if (_server == null) return;
-    if (_discovery == null) {
+    if (_discovery == null || _registration == null) {
       await _startDiscovery();
     } else {
       _publish(SyncPhase.searching, 'Buscando teléfonos del hogar…');
@@ -212,9 +263,9 @@ class SyncService extends WidgetsBindingObserver {
 
   Future<void> syncNow() async {
     if (_server == null) {
-      throw StateError('Primero activá la sincronización en este teléfono');
+      throw StateError('La sincronización todavía no está lista');
     }
-    if (_discovery == null) await refreshDiscovery();
+    if (_discovery == null || _registration == null) await refreshDiscovery();
     if (_peers.isEmpty) {
       if (_state.phase != SyncPhase.discoveryUnavailable) {
         _publish(
@@ -228,7 +279,9 @@ class SyncService extends WidgetsBindingObserver {
   }
 
   Future<void> _startDiscovery() {
-    if (_server == null || _discovery != null) return Future.value();
+    if (_server == null || (_discovery != null && _registration != null)) {
+      return Future.value();
+    }
     if (_discoveryStartOperation != null) return _discoveryStartOperation!;
     final operation = _startDiscoveryInternal();
     _discoveryStartOperation = operation;
@@ -236,7 +289,7 @@ class SyncService extends WidgetsBindingObserver {
   }
 
   Future<void> _startDiscoveryInternal() async {
-    if (_server == null || _discovery != null) return;
+    if (_server == null) return;
     final generation = _discoveryGeneration;
     _publish(SyncPhase.searching, 'Buscando teléfonos del hogar…');
     String? registrationError;
@@ -268,18 +321,20 @@ class SyncService extends WidgetsBindingObserver {
     if (generation != _discoveryGeneration || _server == null) return;
 
     try {
-      final discovery = await startDiscovery(
-        _serviceType,
-        ipLookupType: IpLookupType.any,
-      );
-      if (generation != _discoveryGeneration) {
-        await stopDiscovery(discovery);
-        return;
-      }
-      _discovery = discovery;
-      discovery.addServiceListener(_handleDiscoveredService);
-      for (final service in discovery.services) {
-        _handleDiscoveredService(service, ServiceStatus.found);
+      if (_discovery == null) {
+        final discovery = await startDiscovery(
+          _serviceType,
+          ipLookupType: IpLookupType.any,
+        );
+        if (generation != _discoveryGeneration) {
+          await stopDiscovery(discovery);
+          return;
+        }
+        _discovery = discovery;
+        discovery.addServiceListener(_handleDiscoveredService);
+        for (final service in discovery.services) {
+          _handleDiscoveredService(service, ServiceStatus.found);
+        }
       }
       if (registrationError != null) {
         _publish(
@@ -785,7 +840,7 @@ class SyncService extends WidgetsBindingObserver {
         );
     final timestamp = DateTime.now().toUtc().millisecondsSinceEpoch.toString();
     request.headers
-      ..set(HttpHeaders.contentTypeHeader, 'image/png')
+      ..set(HttpHeaders.contentTypeHeader, _imageContentType(bytes).mimeType)
       ..set('X-Household', householdHash)
       ..set('X-Member', memberId)
       ..set('X-Time', timestamp)
@@ -1223,7 +1278,10 @@ class SyncService extends WidgetsBindingObserver {
         }
         final hash = _imageStorage.hashFromSource(row['image_src'] as String?);
         if (hash == null) throw const FormatException('Invalid product image');
-        if (!availableHashes.contains(hash)) row['image_src'] = null;
+        if (!availableHashes.contains(hash)) {
+          row['image_src'] = null;
+          row['image_updated_at'] = null;
+        }
       }
       return {'table': table, 'row': row};
     }).toList();
@@ -1281,13 +1339,18 @@ class SyncService extends WidgetsBindingObserver {
     final timestamp = DateTime.now().toUtc().millisecondsSinceEpoch.toString();
     response
       ..statusCode = HttpStatus.ok
-      ..headers.contentType = ContentType('image', 'png')
+      ..headers.contentType = _imageContentType(bytes)
       ..headers.set('X-Household', _householdHashFor(householdId))
       ..headers.set('X-Time', timestamp)
       ..headers.set('X-Signature', _signature(secret, timestamp, bytes));
     response.add(bytes);
     await response.close();
   }
+
+  ContentType _imageContentType(Uint8List bytes) => ContentType(
+        'image',
+        DrawingImageStorage.isSvg(bytes) ? 'svg+xml' : 'png',
+      );
 
   Future<String> _readBody(Stream<List<int>> stream) async {
     final builder = BytesBuilder(copy: false);

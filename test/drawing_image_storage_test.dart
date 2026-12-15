@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -20,18 +21,43 @@ void main() {
   test('stores PNG bytes under their content hash and reads verified files', () async {
     final bytes = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10, 1, 2]);
 
-    final imageSrc = await storage.savePng(bytes);
+    final imageSrc = await storage.save(bytes);
 
     expect(imageSrc, matches(RegExp(r'^drawings/[0-9a-f]{64}\.png$')));
-    expect(await storage.availableHashes(), {imageSrc!.split('/').last.split('.').first});
+    expect(await storage.availableHashes(), {imageSrc.split('/').last.split('.').first});
     expect(await storage.readHash(imageSrc.split('/').last.split('.').first), bytes);
-    expect(await storage.resolve(imageSrc), isNotNull);
-    expect(await storage.resolve('drawings/../not-an-image.png'), isNull);
+    expect(await storage.read(imageSrc), bytes);
+    expect(await storage.read('drawings/../not-an-image.png'), isNull);
+  });
+
+  test('keeps SVG stickers next to PNG drawings', () async {
+    final svg = utf8.encode('<svg></svg>');
+    final png = Uint8List.fromList([137, 80, 78, 71]);
+
+    final svgSrc = await storage.save(svg);
+    final pngSrc = await storage.save(png);
+    final svgHash = storage.hashFromSource(svgSrc)!;
+
+    expect(svgSrc, 'drawings/$svgHash.svg');
+    expect(pngSrc, endsWith('.png'));
+    expect(
+      await storage.availableHashes(),
+      {svgHash, storage.hashFromSource(pngSrc)},
+    );
+    expect(await storage.readHash(svgHash), svg);
+
+    await storage.delete(svgSrc);
+    expect(await storage.read(svgSrc), isNull);
+    expect(await storage.read(pngSrc), png);
+
+    // A download only carries the hash, so the type comes from the contents.
+    await storage.storeDownloaded(svgHash, svg);
+    expect(await storage.read(svgSrc), svg);
   });
 
   test('rejects a mismatched hash and keeps valid re-uploads idempotent', () async {
     final bytes = Uint8List.fromList([1, 2, 3, 4]);
-    final imageSrc = await storage.savePng(bytes);
+    final imageSrc = await storage.save(bytes);
     final hash = storage.hashFromSource(imageSrc)!;
     final file = File('${documents.path}/drawings/$hash.png');
     final before = await file.readAsBytes();
