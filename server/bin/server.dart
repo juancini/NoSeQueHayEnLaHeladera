@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:heladera_server/heladera_server.dart';
@@ -26,8 +27,16 @@ Future<void> main() async {
     databaseFactoryFfi,
     path.join(data.absolute.path, 'central.sqlite'),
   );
+  final homes = HomeStore(
+    Directory(path.join(data.absolute.path, 'homes')),
+    databaseFactoryFfi,
+  );
+  final closeIdle = Timer.periodic(
+    const Duration(minutes: 1),
+    (_) => unawaited(homes.closeIdle()),
+  );
   final server = await shelf_io.serve(
-    HeladeraServer(registry, setupCode: setupCode).call,
+    HeladeraServer(registry, homes, setupCode: setupCode).call,
     InternetAddress.anyIPv4,
     port,
   );
@@ -41,7 +50,9 @@ Future<void> main() async {
     ProcessSignal.sigint.watch().first,
     ProcessSignal.sigterm.watch().first,
   ]);
+  closeIdle.cancel();
   await server.close();
+  await homes.close();
   await registry.close();
   exit(0);
 }

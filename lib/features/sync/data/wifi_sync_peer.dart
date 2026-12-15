@@ -26,7 +26,7 @@ class WifiSyncPeer implements SyncPeer {
         _memberId = memberId,
         _expectedId = expectedId;
 
-  static const protocolVersion = 4;
+  static const protocolVersion = syncProtocolVersion;
   static const maxBodyBytes = 1024 * 1024;
   static const maxImageBytes = 10 * 1024 * 1024;
 

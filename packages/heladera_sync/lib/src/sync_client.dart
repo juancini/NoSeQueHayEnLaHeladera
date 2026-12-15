@@ -6,6 +6,9 @@ import 'drawing_store.dart';
 import 'sync_image_negotiation.dart';
 import 'sync_store.dart';
 
+/// Which messages a device understands. Both ends need the same one.
+const syncProtocolVersion = 4;
+
 /// The device at the other end of a sync, however it is reached.
 abstract interface class SyncPeer {
   /// Checks that the other end is who it should be, and returns its id.

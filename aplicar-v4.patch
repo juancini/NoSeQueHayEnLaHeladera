@@ -1,0 +1,252 @@
+diff --git a/design.md b/design.md
+index 3c974cd..3295ea4 100644
+--- a/design.md
++++ b/design.md
+@@ -827,3 +827,72 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
+ - Private lists don't leave the phone here either, but whoever runs the server can read
+   the shared ones: it has to, in order to merge them.
+ - The log has no names, products, keys or drawings.
++
++### Joining
++
++```mermaid
++sequenceDiagram
++  participant A as Ana's phone
++  participant S as Server
++  participant B as Beto's phone
++  A->>A: Makes up its key
++  A->>S: POST /homes {home, who I am, my key} + setup code
++  S-->>A: OK
++  A->>S: POST /invites + Ana's key
++  S-->>A: {code, expires in a day}
++  A->>B: Shows the code as a QR
++  B->>B: Makes up its key
++  B->>S: POST /invites/accept {code, who I am, my key}
++  S-->>B: {home}
++```
++
++### One sync
++
++```mermaid
++sequenceDiagram
++  participant A as Phone
++  participant S as Server
++  Note over A,S: Every request has the phone's key, its time and the version of the messages
++  A->>S: GET /sync
++  S-->>A: {id of this copy of the home}
++  A->>A: Looks up how far it got with that copy
++  A->>S: POST /sync/manifest {since, my changes, the drawings I have}
++  S-->>A: {its changes, which drawings to send, which ones to fetch}
++  Note over A,S: Nothing has been saved yet
++  A->>S: POST /sync/images/... (only the ones the server lacks)
++  S-->>A: OK
++  A->>S: GET /sync/images/... (only the ones the phone lacks)
++  S-->>A: The drawing
++  A->>S: POST /sync {the same changes}
++  S->>S: Merges them
++  S-->>A: {its changes, how far they go}
++  A->>A: Merges them and remembers how far it got
++```
++
++### Two phones adding something at once
++
++The numbers are simplified: lists and people count as changes too.
++
++```mermaid
++sequenceDiagram
++  participant A as Ana's phone
++  participant S as Server
++  participant B as Beto's phone
++  Note over A: Adds milk
++  Note over B: Adds bread
++  A->>S: manifest {milk}
++  S-->>A: nothing new
++  B->>S: manifest {bread}
++  S-->>B: nothing new
++  A->>S: sync {milk}
++  S->>S: Saves milk as change 1
++  S-->>A: done, you are at 0
++  B->>S: sync {bread}
++  S->>S: Saves bread as change 2
++  S-->>B: done, you are at 0
++  Note over A,B: Nobody was told of changes 1 and 2, so neither is marked as seen
++  A->>S: next sync, since 0
++  S-->>A: milk, bread
++  B->>S: next sync, since 0
++  S-->>B: milk, bread
++```
+diff --git a/server/lib/src/registry.dart b/server/lib/src/registry.dart
+index 7f824a2..12de4a8 100644
+--- a/server/lib/src/registry.dart
++++ b/server/lib/src/registry.dart
+@@ -25,6 +25,7 @@ class Registry {
+   static const maxPhones = 20;
+   static const inviteLife = Duration(days: 1);
+   static const _maxInvites = 20;
++  static const _seenEvery = Duration(hours: 1);
+ 
+   final Database _database;
+   final DateTime Function() _now;
+@@ -172,12 +173,16 @@ class Registry {
+       limit: 1,
+     );
+     if (rows.isEmpty) return null;
+-    await _database.update(
+-      'phone',
+-      {'last_seen_at': _millis},
+-      where: 'key_hash = ?',
+-      whereArgs: [_fingerprint(key)],
+-    );
++    // Writing takes longer than everything else here, so not every time.
++    final lastSeen = rows.first['last_seen_at']! as int;
++    if (_millis - lastSeen >= _seenEvery.inMilliseconds) {
++      await _database.update(
++        'phone',
++        {'last_seen_at': _millis},
++        where: 'key_hash = ?',
++        whereArgs: [_fingerprint(key)],
++      );
++    }
+     return ConnectedPhone(
+       homeId: rows.first['home_id']! as String,
+       memberId: rows.first['member_id']! as String,
+diff --git a/server/test/heladera_server_test.dart b/server/test/heladera_server_test.dart
+index 3c2b257..9377088 100644
+--- a/server/test/heladera_server_test.dart
++++ b/server/test/heladera_server_test.dart
+@@ -312,6 +312,36 @@ void main() {
+     }
+   });
+ 
++  test('when a phone was last seen is known to the hour', () async {
++    await createHome();
++    final start = time;
++    Future<Duration> seenAfter(Duration wait) async {
++      time = start.add(wait);
++      await invite();
++      await registry.close();
++      final database = await databaseFactoryFfi.openDatabase(
++        databasePath,
++        options: OpenDatabaseOptions(version: 1),
++      );
++      final phone = (await database.query('phone')).single;
++      await database.close();
++      registry = await Registry.open(
++        databaseFactoryFfi,
++        databasePath,
++        now: () => time,
++      );
++      server = HeladeraServer(registry, homes, log: log.add, now: () => time);
++      return DateTime.fromMillisecondsSinceEpoch(phone['last_seen_at']! as int)
++          .difference(start);
++    }
++
++    expect(await seenAfter(const Duration(minutes: 59)), Duration.zero);
++    expect(
++      await seenAfter(const Duration(minutes: 61)),
++      const Duration(minutes: 61),
++    );
++  });
++
+   test('everything is still there after restarting', () async {
+     await createHome();
+     final code = await inviteCode();
+diff --git a/server/test/sync_test.dart b/server/test/sync_test.dart
+index 58c8205..b542c85 100644
+--- a/server/test/sync_test.dart
++++ b/server/test/sync_test.dart
+@@ -1,3 +1,4 @@
++import 'dart:async';
+ import 'dart:convert';
+ import 'dart:io';
+ import 'dart:typed_data';
+@@ -47,6 +48,57 @@ class _LosesTheAnswer implements SyncPeer {
+   Future<Uint8List> getImage(String hash) => _peer.getImage(hash);
+ }
+ 
++/// Makes two syncs take turns: 'ABBA…' says whose request is next.
++class _Turns {
++  _Turns(this._order);
++
++  final String _order;
++  int _next = 0;
++  final _moved = StreamController<void>.broadcast(sync: true);
++
++  Future<T> take<T>(String who, Future<T> Function() request) async {
++    while (_order[_next] != who) {
++      await _moved.stream.first;
++    }
++    final answer = await request();
++    _next++;
++    _moved.add(null);
++    return answer;
++  }
++}
++
++class _InTurns implements SyncPeer {
++  _InTurns(this._who, this._turns, this._peer);
++
++  final String _who;
++  final _Turns _turns;
++  final SyncPeer _peer;
++
++  @override
++  Future<String> identify() => _turns.take(_who, _peer.identify);
++  @override
++  Future<Map<String, Object?>> negotiate(Map<String, Object?> request) =>
++      _turns.take(_who, () => _peer.negotiate(request));
++  @override
++  Future<Map<String, Object?>> exchange(Map<String, Object?> request) =>
++      _turns.take(_who, () => _peer.exchange(request));
++  @override
++  Future<void> sendImage(String hash, Uint8List bytes) =>
++      _peer.sendImage(hash, bytes);
++  @override
++  Future<Uint8List> getImage(String hash) => _peer.getImage(hash);
++}
++
++/// Every way of mixing [a] requests of Ana with [b] of Beto.
++Iterable<String> _orders(int a, int b) sync* {
++  if (a == 0 || b == 0) {
++    yield 'A' * a + 'B' * b;
++    return;
++  }
++  yield* _orders(a - 1, b).map((rest) => 'A$rest');
++  yield* _orders(a, b - 1).map((rest) => 'B$rest');
++}
++
+ void main() {
+   late Directory directory;
+   late Directory homesFolder;
+@@ -341,6 +393,31 @@ void main() {
+     expect(await beto.products, await ana.products);
+   });
+ 
++  test('two people adding at once lose nothing, in any order', () async {
++    final orders = _orders(3, 3).toList();
++    expect(orders, hasLength(20));
++    for (final (i, order) in orders.indexed) {
++      // A new product each, and both change the same one.
++      await ana.save('a$i', 'Ana $order', at: i);
++      await beto.save('b$i', 'Beto $order', at: i);
++      await ana.save('both', 'Leche $order', at: 100 + i, boughtAt: i);
++      await beto.save('both', 'Leche', at: 50 + i, boughtAt: 1000 + i);
++      final turns = _Turns(order);
++      await Future.wait([
++        ana.sync(through: _InTurns('A', turns, ana.peer)),
++        beto.sync(through: _InTurns('B', turns, beto.peer)),
++      ]);
++      // Whoever finished first may need one more to see the other's.
++      await ana.sync();
++      await beto.sync();
++      await ana.sync();
++      final products = await ana.products;
++      expect(products, hasLength(2 * (i + 1) + 1), reason: order);
++      expect(products['Leche $order'], (1000 + i, null), reason: order);
++      expect(await beto.products, products, reason: order);
++    }
++  });
++
+   test('homes close when nobody uses them, and open again', () async {
+     await ana.save('milk', 'Leche', at: 10);
+     await ana.sync();

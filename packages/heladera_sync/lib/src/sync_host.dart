@@ -10,17 +10,24 @@ import 'sync_store.dart';
 ///
 /// Whoever uses it has already checked who is asking.
 class SyncHost {
-  SyncHost(this._store, this._images, {DateTime Function() now = DateTime.now})
-      : _now = now;
+  SyncHost(
+    this._store,
+    this._images, {
+    DateTime Function() now = DateTime.now,
+    int maxSnapshots = 8,
+  })  : _now = now,
+        _maxSnapshots = maxSnapshots;
 
   final SyncStore _store;
   final DrawingStore _images;
   final DateTime Function() _now;
+
+  /// How many syncs can be halfway at once.
+  final int _maxSnapshots;
   final Map<String, _Snapshot> _snapshots = {};
   int _generation = 0;
 
   static const _snapshotLife = Duration(minutes: 5);
-  static const _maxSnapshots = 8;
 
   /// Forgets what was being negotiated and interrupts what was being exchanged.
   void reset() {

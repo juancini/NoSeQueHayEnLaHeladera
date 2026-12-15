@@ -117,6 +117,7 @@ An app that remembers for you what needs to be bought for the house!
 
 - **Sync with other people in the household**
   - Over local WiFi / LAN, no server, no third parties.
+  - Homes with the paid plan will sync through a server (section 16).
   - Consolidates the lists of everyone in the house.
 
 ### Non-functional
@@ -807,3 +808,22 @@ Discovery must not bypass response signature verification or household checks.
   the same on every phone.
 - Drawings are read and checked against their hash once per launch, since
   checking thousands for every sync takes seconds.
+
+## 16. Server (in progress)
+
+For homes with the paid plan, so they sync from anywhere. The app doesn't use it yet.
+
+- **It is one more phone.** It answers the same messages and merges with the same
+  code, in `packages/heladera_sync`. It has no say of its own: the newest change wins,
+  wherever it comes from. It never starts a sync.
+- **Every phone has its own key**, which it makes up, instead of the household secret.
+  Repeating a request whose answer got lost is then harmless. The server keeps only
+  fingerprints of keys and invite codes. Invites work once, for a day.
+- **One folder per home**, with the same tables as a phone, so nothing in the code can
+  look into two homes at once. A central database knows who can come in.
+- **Each copy of a home has a random name** that backups leave out. Phones remember how
+  far they got with each name, so they send everything again to a restored copy.
+- **A phone whose clock is more than five minutes off is refused**, as between phones.
+- Private lists don't leave the phone here either, but whoever runs the server can read
+  the shared ones: it has to, in order to merge them.
+- The log has no names, products, keys or drawings.

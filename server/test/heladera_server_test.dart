@@ -29,6 +29,7 @@ void main() {
   late Directory directory;
   late String databasePath;
   late Registry registry;
+  late HomeStore homes;
   late HeladeraServer server;
   late DateTime time;
   late String address;
@@ -46,8 +47,10 @@ void main() {
       databasePath,
       now: () => time,
     );
+    homes = HomeStore(Directory('${directory.path}/homes'), databaseFactoryFfi);
     server = HeladeraServer(
       registry,
+      homes,
       setupCode: _setupCode,
       addressOf: (_) => address,
       log: log.add,
@@ -127,7 +130,7 @@ void main() {
     expectRefusal(await createHome(setupCode: ''), 403, 'setup_code');
     expectRefusal(await invite(), 401, 'key');
 
-    server = HeladeraServer(registry, log: log.add);
+    server = HeladeraServer(registry, homes, log: log.add);
     expectRefusal(await createHome(setupCode: ''), 403, 'setup_code');
   });
 
@@ -292,7 +295,7 @@ void main() {
     final code = await inviteCode();
     await accept(code);
     await createHome(setupCode: 'guess');
-    server = HeladeraServer(_BrokenRegistry(), log: log.add);
+    server = HeladeraServer(_BrokenRegistry(), homes, log: log.add);
     expectRefusal(await invite(), 500, 'internal');
 
     final files = [
@@ -318,7 +321,7 @@ void main() {
       databasePath,
       now: () => time,
     );
-    server = HeladeraServer(registry, log: log.add);
+    server = HeladeraServer(registry, homes, log: log.add);
     expect((await invite()).status, 200);
     expect((await accept(code)).status, 200);
   });

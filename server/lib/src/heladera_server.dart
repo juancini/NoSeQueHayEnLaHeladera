@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:heladera_sync/heladera_sync.dart';
 import 'package:shelf/shelf.dart';
 
 import 'attempt_limiter.dart';
+import 'home_store.dart';
 import 'refusal.dart';
 import 'registry.dart';
 
@@ -12,7 +15,8 @@ import 'registry.dart';
 class HeladeraServer {
   /// Without a [setupCode] nobody can create homes.
   HeladeraServer(
-    this._registry, {
+    this._registry,
+    this._homes, {
     String? setupCode,
     String Function(Request request) addressOf = _connectionAddress,
     void Function(String line) log = _toStandardOutput,
@@ -20,17 +24,26 @@ class HeladeraServer {
   })  : _setupCode = setupCode,
         _addressOf = addressOf,
         _log = log,
+        _now = now,
         _limiter = AttemptLimiter(now: now);
 
   static const _maxBodyBytes = 4 * 1024;
+
+  /// The same limits phones have with each other.
+  static const _maxSyncBytes = 1024 * 1024;
+  static const _maxImageBytes = 10 * 1024 * 1024;
+  static const _clockTolerance = Duration(minutes: 5);
+  static final _imagePath = RegExp(r'^/sync/images/([0-9a-f]{64})$');
   static final _uuid = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
   );
 
   final Registry _registry;
+  final HomeStore _homes;
   final String? _setupCode;
   final String Function(Request request) _addressOf;
   final void Function(String line) _log;
+  final DateTime Function() _now;
   final AttemptLimiter _limiter;
 
   Future<Response> call(Request request) async {
@@ -44,12 +57,19 @@ class HeladeraServer {
       _log('${error.runtimeType}\n$stackTrace');
       response = _json(500, {'error': 'internal'});
     }
-    _log('${request.method} /${request.url.path} ${response.statusCode}');
+    // Not which drawing: the same one has the same name in every home.
+    final path = '/${request.url.path}'
+        .replaceFirst(RegExp(r'^/sync/images/.*'), '/sync/images');
+    _log('${request.method} $path ${response.statusCode}');
     return response;
   }
 
   Future<Response> _answer(Request request) async {
-    switch ((request.method, '/${request.url.path}')) {
+    final path = '/${request.url.path}';
+    if (path == '/sync' || path.startsWith('/sync/')) {
+      return _sync(request, path);
+    }
+    switch ((request.method, path)) {
       case ('GET', '/health'):
         return _json(200, {'ok': true});
 
@@ -96,6 +116,76 @@ class HeladeraServer {
     }
   }
 
+  /// What phones ask each other, asked to the server.
+  Future<Response> _sync(Request request, String path) async {
+    final phone = await _phone(request);
+    if (request.headers['x-protocol'] != '$syncProtocolVersion') {
+      throw const Refusal(426, 'protocol');
+    }
+    _checkClock(request);
+    final imageHash = _imagePath.firstMatch(path)?.group(1);
+    final id = phone.memberId;
+    try {
+      switch ((request.method, path)) {
+        case ('GET', '/sync'):
+          return await _homes.use(
+            phone.homeId,
+            (home) async => _json(200, {'id': home.copyId}),
+          );
+
+        case ('POST', '/sync/manifest'):
+          final data = await _read(request, _maxSyncBytes);
+          return await _homes.use(
+            phone.homeId,
+            (home) async => _json(200, await home.negotiate(id, data)),
+          );
+
+        case ('POST', '/sync'):
+          final data = await _read(request, _maxSyncBytes);
+          return await _homes.use(
+            phone.homeId,
+            (home) async => _json(200, await home.exchange(id, data)),
+          );
+
+        case ('POST', _) when imageHash != null:
+          final bytes = await _readBytes(request, _maxImageBytes);
+          await _homes.use(
+            phone.homeId,
+            (home) => home.receiveImage(id, imageHash, bytes),
+          );
+          return _json(200, const {});
+
+        case ('GET', _) when imageHash != null:
+          final bytes = await _homes.use(
+            phone.homeId,
+            (home) => home.imageFor(id, imageHash),
+          );
+          if (bytes == null) throw const Refusal(404, 'not_found');
+          return Response.ok(
+            bytes,
+            headers: {'content-type': 'application/octet-stream'},
+          );
+
+        default:
+          throw const Refusal(404, 'not_found');
+      }
+    } on FormatException {
+      // The app can't do anything about the details.
+      throw const Refusal(400, 'sync');
+    }
+  }
+
+  /// The newest change wins, so a phone that lives in the future would always
+  /// win.
+  void _checkClock(Request request) {
+    final millis = int.tryParse(request.headers['x-time'] ?? '');
+    if (millis == null ||
+        _now().difference(DateTime.fromMillisecondsSinceEpoch(millis)).abs() >
+            _clockTolerance) {
+      throw const Refusal(400, 'clock');
+    }
+  }
+
   /// Runs [check], which throws when the code is wrong. Only codes count as
   /// attempts: a removed phone keeps trying its old key, and that must not block
   /// the others on its network.
@@ -123,12 +213,20 @@ class HeladeraServer {
     return phone ?? (throw const Refusal(401, 'key'));
   }
 
-  Future<Map<String, Object?>> _read(Request request) async {
-    final bytes = <int>[];
+  Future<Uint8List> _readBytes(Request request, int maxBytes) async {
+    final bytes = BytesBuilder(copy: false);
     await for (final chunk in request.read()) {
-      bytes.addAll(chunk);
-      if (bytes.length > _maxBodyBytes) throw const Refusal(413, 'too_large');
+      bytes.add(chunk);
+      if (bytes.length > maxBytes) throw const Refusal(413, 'too_large');
     }
+    return bytes.takeBytes();
+  }
+
+  Future<Map<String, Object?>> _read(
+    Request request, [
+    int maxBytes = _maxBodyBytes,
+  ]) async {
+    final bytes = await _readBytes(request, maxBytes);
     try {
       return jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
     } on Object {

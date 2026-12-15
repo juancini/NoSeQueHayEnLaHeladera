@@ -16,6 +16,22 @@ class HouseholdDatabase {
   final _changes = StreamController<void>.broadcast();
   final _localChanges = StreamController<void>.broadcast();
 
+  static Future<HouseholdDatabase> open(
+    DatabaseFactory factory,
+    String path,
+  ) async =>
+      HouseholdDatabase(
+        await factory.openDatabase(
+          path,
+          options: OpenDatabaseOptions(
+            version: version,
+            onConfigure: onConfigure,
+            onCreate: onCreate,
+            onUpgrade: onUpgrade,
+          ),
+        ),
+      );
+
   static const version = 6;
 
   static Future<void> onConfigure(Database db) =>

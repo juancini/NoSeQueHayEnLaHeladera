@@ -1,8 +1,8 @@
 # Servidor de la heladera
 
-Por acá se van a sincronizar los teléfonos de cada hogar que use el plan pago. Por
-ahora decide quién entra: crea hogares, hace invitaciones y conoce a cada teléfono
-por su clave. Las listas todavía no pasan por acá.
+Por acá se van a sincronizar los teléfonos de cada hogar que use el plan pago. Para un
+teléfono es uno más: usa los mismos mensajes y mezcla los cambios con las mismas
+reglas, las de `packages/heladera_sync`. La app todavía no lo usa.
 
 ## Probarlo
 
@@ -14,6 +14,12 @@ dart run bin/server.dart
 ```
 
 Después, abrí <http://localhost:8080/health>: tiene que decir `{"ok":true}`.
+
+Para ver dos teléfonos de mentira que nunca se encuentran y terminan iguales:
+
+```sh
+dart run example/dos_telefonos.dart
+```
 
 ## Configuración
 
@@ -32,7 +38,19 @@ Se lee de variables de entorno:
 - `POST /invites`: un código para sumar un teléfono, que sirve una vez y por un día.
   Necesita la clave del teléfono en `Authorization: Bearer …`.
 - `POST /invites/accept`: conecta un teléfono con ese código.
+- `GET /sync`, `POST /sync/manifest`, `/sync/images/…` y `POST /sync`: lo mismo que se
+  piden dos teléfonos entre sí. Necesitan la clave, la versión de los mensajes en
+  `X-Protocol` y la hora del teléfono en `X-Time`.
 
 Cada teléfono inventa su propia clave. El servidor solo guarda la huella de las claves
 y de los códigos, nunca los escribe en el registro, y repetir un pedido cuya respuesta
 se perdió no hace daño.
+
+## Qué guarda
+
+- `central.sqlite`: los hogares, sus teléfonos y las invitaciones.
+- `homes/`: una carpeta por hogar, con sus listas y sus dibujos. Como mucho 5.000
+  productos y 200 MB.
+
+Cada carpeta tiene un `copy-id`, que no hay que guardar en las copias de seguridad. Así,
+cuando se recupera una, los teléfonos ven que es otra y vuelven a mandar todo.

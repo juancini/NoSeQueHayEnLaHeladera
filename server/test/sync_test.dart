@@ -1,0 +1,485 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:heladera_server/heladera_server.dart';
+import 'package:heladera_sync/heladera_sync.dart';
+import 'package:shelf/shelf.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:test/test.dart';
+
+import 'pretend_phone.dart';
+
+const _setupCode = 'a-long-setup-code';
+
+String _uuid(int number) =>
+    '00000000-0000-4000-8000-${'$number'.padLeft(12, '0')}';
+
+Uint8List _drawing(String text) => utf8.encode('<svg>$text</svg>');
+
+Matcher _refusal(int status, String reason) => throwsA(
+      isA<ServerRefusal>()
+          .having((refusal) => refusal.status, 'status', status)
+          .having((refusal) => refusal.reason, 'reason', reason),
+    );
+
+/// Loses the answer after the server did its part.
+class _LosesTheAnswer implements SyncPeer {
+  _LosesTheAnswer(this._peer);
+  final SyncPeer _peer;
+
+  @override
+  Future<Map<String, Object?>> exchange(Map<String, Object?> request) async {
+    await _peer.exchange(request);
+    throw const SocketException('lost');
+  }
+
+  @override
+  Future<String> identify() => _peer.identify();
+  @override
+  Future<Map<String, Object?>> negotiate(Map<String, Object?> request) =>
+      _peer.negotiate(request);
+  @override
+  Future<void> sendImage(String hash, Uint8List bytes) =>
+      _peer.sendImage(hash, bytes);
+  @override
+  Future<Uint8List> getImage(String hash) => _peer.getImage(hash);
+}
+
+void main() {
+  late Directory directory;
+  late Directory homesFolder;
+  late Registry registry;
+  late HomeStore homes;
+  late HeladeraServer server;
+  late Duration ahead;
+  late List<String> log;
+  late PretendPhone ana;
+  late PretendPhone beto;
+
+  DateTime now() => DateTime.now().add(ahead);
+
+  HomeStore openHomes() => HomeStore(homesFolder, databaseFactoryFfi, now: now);
+  HeladeraServer openServer() => HeladeraServer(
+        registry,
+        homes,
+        setupCode: _setupCode,
+        log: log.add,
+        now: now,
+      );
+
+  Future<({int status, Uint8List body})> send(
+    String method,
+    String path, {
+    required Map<String, String> headers,
+    required List<int> body,
+  }) async {
+    final response = await server(
+      Request(
+        method,
+        Uri.parse('http://server$path'),
+        headers: headers,
+        body: body,
+      ),
+    );
+    final bytes = await response.read().expand((chunk) => chunk).toList();
+    return (status: response.statusCode, body: Uint8List.fromList(bytes));
+  }
+
+  Future<PretendPhone> phone(int home, int member, String name) async {
+    final phone = await PretendPhone.inHome(
+      _uuid(home),
+      Directory('${directory.path}/$name'),
+      databaseFactoryFfi,
+      send,
+      memberId: _uuid(member),
+      name: name,
+    );
+    addTearDown(phone.database.database.close);
+    return phone;
+  }
+
+  /// Sends [changes] without a phone that checks them first.
+  Future<void> exchange(
+    PretendPhone phone,
+    List<Map<String, Object?>> changes,
+  ) async {
+    final request = {
+      'since': 0,
+      'cursor': 1,
+      'changes': changes,
+      'image_hashes': <String>[],
+    };
+    final manifest = await phone.peer.negotiate(request);
+    await phone.peer
+        .exchange({...request, 'snapshot_id': manifest['snapshot_id']});
+  }
+
+  setUpAll(sqfliteFfiInit);
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp('sync-');
+    homesFolder = Directory('${directory.path}/homes');
+    ahead = Duration.zero;
+    log = [];
+    registry = await Registry.open(
+      databaseFactoryFfi,
+      '${directory.path}/central.sqlite',
+    );
+    homes = openHomes();
+    server = openServer();
+    ana = await phone(1, 1, 'Ana');
+    beto = await phone(1, 2, 'Beto');
+    await ana.createHome(_setupCode);
+    await beto.accept(await ana.invite());
+  });
+  tearDown(() async {
+    await homes.close();
+    await registry.close();
+    await directory.delete(recursive: true);
+  });
+
+  test('two phones that never meet end up the same', () async {
+    await ana.save('milk', 'Leche',
+        at: 10, boughtAt: 50, drawing: _drawing('L'));
+    await beto.save('bread', 'Pan', at: 10, drawing: _drawing('P'));
+    await ana.sync();
+    await beto.sync();
+    await ana.sync();
+    for (final phone in [ana, beto]) {
+      expect(await phone.products, {
+        'Leche': (50, '<svg>L</svg>'),
+        'Pan': (null, '<svg>P</svg>'),
+      });
+      expect(await phone.people, ['Ana', 'Beto']);
+    }
+
+    // Both change the same one without knowing of the other.
+    await ana.save('milk', 'Leche entera', at: 30, boughtAt: 50);
+    await beto.save('milk', 'Leche', at: 20, boughtAt: 90);
+    await beto.save('bread', 'Pan', at: 20, deletedAt: 20);
+    await beto.sync();
+    await ana.sync();
+    await beto.sync();
+    for (final phone in [ana, beto]) {
+      // The newest name and the newest purchase.
+      expect(await phone.products, {'Leche entera': (90, '<svg>L</svg>')});
+    }
+  });
+
+  test('a home never sees or changes another one', () async {
+    final eva = await phone(2, 3, 'Eva');
+    await eva.createHome(_setupCode);
+    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
+    await eva.save('milk', 'Vino', at: 99);
+    await ana.sync();
+    await eva.sync();
+    await ana.sync();
+    expect(await ana.products, {'Leche': (null, '<svg>L</svg>')});
+    expect(await eva.products, {'Vino': (null, null)});
+    expect(await eva.people, ['Eva']);
+
+    // Not even asking for it by name, or pretending to be from there.
+    final hash = (await ana.drawings.availableHashes([
+      for (final row in await ana.database.database.query('product'))
+        row['image_src']! as String,
+    ]))
+        .single;
+    await expectLater(eva.peer.getImage(hash), _refusal(404, 'not_found'));
+    final intruder = await phone(1, 4, 'Intruso');
+    await expectLater(intruder.sync(), _refusal(401, 'key'));
+    Future<void> sendList(String householdId) => exchange(eva, [
+          {
+            'table': 'list',
+            'row': {
+              ...firstListOf(ana.homeId, sequence: 1),
+              'household_id': householdId,
+              'name': 'Mía',
+              'updated_at': 99,
+            }..remove('seq'),
+          },
+        ]);
+    await expectLater(sendList(ana.homeId), _refusal(400, 'sync'));
+    // It was only because of the home. Even with the same id, it is another list.
+    await sendList(eva.homeId);
+    await ana.sync();
+    expect(
+      (await ana.database.database.query('list')).map((row) => row['name']),
+      ['Súper'],
+    );
+  });
+
+  test('nothing of a private list reaches the server', () async {
+    await ana.addPrivateList('secret-list', 'Regalos');
+    await ana.save(
+      'secret-product',
+      'Bufanda',
+      at: 10,
+      listId: 'secret-list',
+      drawing: _drawing('bufanda'),
+    );
+    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('leche'));
+    final traffic = <int>[];
+    final listening = ServerSyncPeer(
+      key: ana.key,
+      send: (method, path, {required headers, required body}) {
+        traffic
+          ..addAll(utf8.encode(path))
+          ..addAll(body);
+        return send(method, path, headers: headers, body: body);
+      },
+    );
+    await ana.sync(through: listening);
+    await homes.close();
+
+    final files = [
+      for (final file in homesFolder.listSync(recursive: true))
+        if (file is File) ...[file.path, latin1.decode(file.readAsBytesSync())],
+    ].join();
+    final sent = latin1.decode(traffic);
+    // The shared one did arrive, by the same way.
+    for (final place in [files, sent]) {
+      expect(place, contains('Leche'));
+      expect(place, contains('<svg>leche</svg>'));
+      expect(place, contains(sha256.convert(_drawing('leche')).toString()));
+      for (final secret in [
+        'secret',
+        'Regalos',
+        'Bufanda',
+        'bufanda',
+        // Not even which drawing it is.
+        sha256.convert(_drawing('bufanda')).toString(),
+      ]) {
+        expect(place, isNot(contains(secret)));
+      }
+    }
+  });
+
+  test('an answer that gets lost is fixed by syncing again', () async {
+    await beto.save('bread', 'Pan', at: 10);
+    await beto.sync();
+    await ana.save('milk', 'Leche', at: 10);
+    await expectLater(
+      ana.sync(through: _LosesTheAnswer(ana.peer)),
+      throwsA(isA<SocketException>()),
+    );
+    expect((await ana.products).keys, ['Leche']);
+    await ana.sync();
+    await beto.sync();
+    expect((await ana.products).keys, ['Leche', 'Pan']);
+    expect((await beto.products).keys, ['Leche', 'Pan']);
+  });
+
+  test('a server restored from a backup gets everything back', () async {
+    await ana.save('milk', 'Leche', at: 10);
+    await ana.sync();
+    await beto.sync();
+    // Backups leave out the name of the copy.
+    await homes.close();
+    final home = homesFolder.listSync().single as Directory;
+    final backup = File('${home.path}/heladera.sqlite').readAsBytesSync();
+    homes = openHomes();
+    server = openServer();
+
+    await ana.save('bread', 'Pan', at: 20);
+    await ana.sync();
+    await homes.close();
+    home.listSync().forEach((file) => file.deleteSync(recursive: true));
+    File('${home.path}/heladera.sqlite').writeAsBytesSync(backup);
+    homes = openHomes();
+    server = openServer();
+
+    await ana.sync();
+    await beto.sync();
+    expect((await beto.products).keys, ['Leche', 'Pan']);
+  });
+
+  test('even a server that lost a home gets it back', () async {
+    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
+    await ana.sync();
+    await homes.close();
+    final home = homesFolder.listSync().single as Directory;
+    for (final file in home.listSync()) {
+      if (!file.path.endsWith('copy-id')) file.deleteSync(recursive: true);
+    }
+    homes = openHomes();
+    server = openServer();
+    await ana.sync();
+    await beto.sync();
+    expect(await beto.products, {'Leche': (null, '<svg>L</svg>')});
+  });
+
+  test('a home that was left half made works the next time', () async {
+    await ana.sync();
+    await homes.close();
+    final home = homesFolder.listSync().single as Directory;
+    home.listSync().forEach((file) => file.deleteSync(recursive: true));
+    final empty = await HouseholdDatabase.open(
+      databaseFactoryFfi,
+      '${home.path}/heladera.sqlite',
+    );
+    await empty.close();
+    homes = openHomes();
+    server = openServer();
+
+    await ana.save('milk', 'Leche', at: 10);
+    await ana.sync();
+    await beto.sync();
+    expect((await beto.products).keys, ['Leche']);
+  });
+
+  test('both phones can sync at the same time', () async {
+    for (var i = 0; i < 5; i++) {
+      await ana.save('a$i', 'Ana $i', at: i, drawing: _drawing('a$i'));
+      await beto.save('b$i', 'Beto $i', at: i, drawing: _drawing('b$i'));
+      await Future.wait([ana.sync(), beto.sync()]);
+    }
+    await ana.sync();
+    await beto.sync();
+    await ana.sync();
+    expect(await ana.products, hasLength(10));
+    expect(await beto.products, await ana.products);
+  });
+
+  test('homes close when nobody uses them, and open again', () async {
+    await ana.save('milk', 'Leche', at: 10);
+    await ana.sync();
+    ahead = const Duration(minutes: 9);
+    await homes.closeIdle();
+    expect(homes.openCount, 1);
+    ahead = const Duration(minutes: 11);
+    // Someone arrives while it is closing.
+    final closing = homes.closeIdle();
+    final answers = await Future.wait([
+      for (var i = 0; i < 3; i++)
+        homes.use(
+          _uuid(1),
+          (home) async => (await home.negotiate('x', {
+            'since': 0,
+            'changes': <Object?>[],
+            'image_hashes': <Object?>[],
+          }))['cursor'],
+        ),
+    ]);
+    await closing;
+    expect(answers.toSet(), hasLength(1));
+
+    ahead = const Duration(minutes: 30);
+    await homes.closeIdle();
+    expect(homes.openCount, 0);
+    ahead = Duration.zero;
+    await beto.sync();
+    expect((await beto.products).keys, ['Leche']);
+  });
+
+  test('a home in use is not closed', () async {
+    await homes.use(_uuid(1), (home) async {
+      ahead = const Duration(hours: 1);
+      await homes.closeIdle();
+      expect(homes.openCount, 1);
+    });
+  });
+
+  test('a phone with the wrong time is told so', () async {
+    for (final (minutes, accepted) in [(4, true), (6, false), (-6, false)]) {
+      ahead = Duration(minutes: minutes);
+      await expectLater(
+        ana.sync(),
+        accepted ? completes : _refusal(400, 'clock'),
+        reason: '$minutes minutes',
+      );
+    }
+  });
+
+  test('an app that speaks another version is told to update', () async {
+    final old = ServerSyncPeer(
+      key: ana.key,
+      send: (method, path, {required headers, required body}) => send(
+        method,
+        path,
+        headers: {...headers, 'x-protocol': '3'},
+        body: body,
+      ),
+    );
+    await expectLater(ana.sync(through: old), _refusal(426, 'protocol'));
+  });
+
+  test('a removed phone stops syncing, the others do not', () async {
+    await registry
+        .removePhone(ConnectedPhone(homeId: _uuid(1), memberId: _uuid(2)));
+    await expectLater(beto.sync(), _refusal(401, 'key'));
+    await ana.sync();
+  });
+
+  test('a full home can change and delete, but not add', () async {
+    await ana.sync();
+    Map<String, Object?> product(String id, {int? deletedAt}) => {
+          'table': 'product',
+          'row': {
+            'id': id,
+            'list_id': firstListIdOf(ana.homeId),
+            'name': 'P',
+            'lasts_days': 1,
+            'updated_at': deletedAt ?? 1,
+            'deleted_at': deletedAt,
+            'last_writer_member_id': '',
+          },
+        };
+    for (var start = 0; start < Home.maxProducts; start += 1000) {
+      await exchange(ana, [
+        for (var i = start; i < start + 1000; i++) product('p$i'),
+      ]);
+    }
+    await expectLater(
+      exchange(ana, [product('extra')]),
+      _refusal(403, 'too_many_products'),
+    );
+    await exchange(ana, [product('p1')]);
+    await exchange(ana, [product('p2', deletedAt: 2), product('extra')]);
+    await expectLater(
+      exchange(ana, [product('more')]),
+      _refusal(403, 'too_many_products'),
+    );
+  });
+
+  test('drawings have a limit of space, and deleting makes room', () async {
+    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
+    await ana.sync();
+    final home = homesFolder.listSync().single as Directory;
+    final big = File('${home.path}/drawings/big')..createSync(recursive: true);
+    big.openSync(mode: FileMode.write)
+      ..truncateSync(Home.maxBytes)
+      ..closeSync();
+    await homes.close();
+    homes = openHomes();
+    server = openServer();
+
+    await ana.save('bread', 'Pan', at: 10, drawing: _drawing('P'));
+    await expectLater(ana.sync(), _refusal(403, 'no_space'));
+    big.deleteSync();
+    await ana.sync();
+    await beto.sync();
+    expect((await beto.products)['Pan'], (null, '<svg>P</svg>'));
+  });
+
+  test('the log says what was asked, not what was in it', () async {
+    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
+    await ana.sync();
+    await expectLater(
+      ana.peer.negotiate({'changes': 'Leche'}),
+      _refusal(400, 'sync'),
+    );
+    expect(log, contains('POST /sync 200'));
+    expect(log, contains('POST /sync/images 200'));
+    final text = log.join('\n');
+    for (final secret in [
+      'Leche',
+      'Ana',
+      _uuid(1),
+      ana.key,
+      sha256.convert(_drawing('L')).toString(),
+    ]) {
+      expect(text, isNot(contains(secret)));
+    }
+  });
+}

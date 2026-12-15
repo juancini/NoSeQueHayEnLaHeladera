@@ -1,0 +1,1631 @@
+diff --git a/design.md b/design.md
+index 8f41aec..3c974cd 100644
+--- a/design.md
++++ b/design.md
+@@ -117,6 +117,7 @@ An app that remembers for you what needs to be bought for the house!
+ 
+ - **Sync with other people in the household**
+   - Over local WiFi / LAN, no server, no third parties.
++  - Homes with the paid plan will sync through a server (section 16).
+   - Consolidates the lists of everyone in the house.
+ 
+ ### Non-functional
+@@ -807,3 +808,22 @@ Discovery must not bypass response signature verification or household checks.
+   the same on every phone.
+ - Drawings are read and checked against their hash once per launch, since
+   checking thousands for every sync takes seconds.
++
++## 16. Server (in progress)
++
++For homes with the paid plan, so they sync from anywhere. The app doesn't use it yet.
++
++- **It is one more phone.** It answers the same messages and merges with the same
++  code, in `packages/heladera_sync`. It has no say of its own: the newest change wins,
++  wherever it comes from. It never starts a sync.
++- **Every phone has its own key**, which it makes up, instead of the household secret.
++  Repeating a request whose answer got lost is then harmless. The server keeps only
++  fingerprints of keys and invite codes. Invites work once, for a day.
++- **One folder per home**, with the same tables as a phone, so nothing in the code can
++  look into two homes at once. A central database knows who can come in.
++- **Each copy of a home has a random name** that backups leave out. Phones remember how
++  far they got with each name, so they send everything again to a restored copy.
++- **A phone whose clock is more than five minutes off is refused**, as between phones.
++- Private lists don't leave the phone here either, but whoever runs the server can read
++  the shared ones: it has to, in order to merge them.
++- The log has no names, products, keys or drawings.
+diff --git a/lib/features/sync/data/wifi_sync_peer.dart b/lib/features/sync/data/wifi_sync_peer.dart
+index 8255f52..1132150 100644
+--- a/lib/features/sync/data/wifi_sync_peer.dart
++++ b/lib/features/sync/data/wifi_sync_peer.dart
+@@ -26,7 +26,7 @@ class WifiSyncPeer implements SyncPeer {
+         _memberId = memberId,
+         _expectedId = expectedId;
+ 
+-  static const protocolVersion = 4;
++  static const protocolVersion = syncProtocolVersion;
+   static const maxBodyBytes = 1024 * 1024;
+   static const maxImageBytes = 10 * 1024 * 1024;
+ 
+diff --git a/packages/heladera_sync/lib/heladera_sync.dart b/packages/heladera_sync/lib/heladera_sync.dart
+index 8c665a5..ae4945f 100644
+--- a/packages/heladera_sync/lib/heladera_sync.dart
++++ b/packages/heladera_sync/lib/heladera_sync.dart
+@@ -4,6 +4,7 @@ library;
+ export 'src/drawing_store.dart';
+ export 'src/household_database.dart';
+ export 'src/household_list.dart';
++export 'src/server_sync_peer.dart';
+ export 'src/sync_client.dart';
+ export 'src/sync_host.dart';
+ export 'src/sync_image_negotiation.dart';
+diff --git a/packages/heladera_sync/lib/src/household_database.dart b/packages/heladera_sync/lib/src/household_database.dart
+index ab0db28..84bf75f 100644
+--- a/packages/heladera_sync/lib/src/household_database.dart
++++ b/packages/heladera_sync/lib/src/household_database.dart
+@@ -16,6 +16,22 @@ class HouseholdDatabase {
+   final _changes = StreamController<void>.broadcast();
+   final _localChanges = StreamController<void>.broadcast();
+ 
++  static Future<HouseholdDatabase> open(
++    DatabaseFactory factory,
++    String path,
++  ) async =>
++      HouseholdDatabase(
++        await factory.openDatabase(
++          path,
++          options: OpenDatabaseOptions(
++            version: version,
++            onConfigure: onConfigure,
++            onCreate: onCreate,
++            onUpgrade: onUpgrade,
++          ),
++        ),
++      );
++
+   static const version = 6;
+ 
+   static Future<void> onConfigure(Database db) =>
+diff --git a/packages/heladera_sync/lib/src/server_sync_peer.dart b/packages/heladera_sync/lib/src/server_sync_peer.dart
+new file mode 100644
+index 0000000..1d4b0fb
+--- /dev/null
++++ b/packages/heladera_sync/lib/src/server_sync_peer.dart
+@@ -0,0 +1,146 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++import 'dart:typed_data';
++
++import 'sync_client.dart';
++
++/// How a request reaches the server. Tests skip the network with their own.
++typedef ServerSend = Future<({int status, Uint8List body})> Function(
++  String method,
++  String path, {
++  required Map<String, String> headers,
++  required List<int> body,
++});
++
++/// The server, as one more device to sync with.
++///
++/// The connection is encrypted and proves who the server is, so unlike a phone
++/// on the same network, only this device has to identify itself.
++class ServerSyncPeer implements SyncPeer {
++  ServerSyncPeer({required ServerSend send, required String key})
++      : _send = send,
++        _key = key;
++
++  final ServerSend _send;
++  final String _key;
++
++  @override
++  Future<String> identify() async {
++    final answer = await _ask('GET', '/sync');
++    final id = answer['id'];
++    if (id is! String || id.isEmpty) {
++      throw const FormatException('La respuesta del servidor no es válida');
++    }
++    return id;
++  }
++
++  @override
++  Future<Map<String, Object?>> negotiate(Map<String, Object?> request) =>
++      _ask('POST', '/sync/manifest', request);
++
++  @override
++  Future<Map<String, Object?>> exchange(Map<String, Object?> request) =>
++      _ask('POST', '/sync', request);
++
++  @override
++  Future<void> sendImage(String hash, Uint8List bytes) =>
++      _request('POST', '/sync/images/$hash', bytes);
++
++  @override
++  Future<Uint8List> getImage(String hash) =>
++      _request('GET', '/sync/images/$hash', const []);
++
++  Future<Map<String, Object?>> _ask(
++    String method,
++    String path, [
++    Map<String, Object?>? data,
++  ]) async {
++    final answer = jsonDecode(
++      utf8.decode(
++        await _request(
++          method,
++          path,
++          data == null ? const [] : utf8.encode(jsonEncode(data)),
++        ),
++      ),
++    );
++    if (answer is! Map<String, dynamic>) {
++      throw const FormatException('La respuesta del servidor no es válida');
++    }
++    return answer;
++  }
++
++  Future<Uint8List> _request(
++    String method,
++    String path,
++    List<int> body,
++  ) async {
++    final answer = await _send(
++      method,
++      path,
++      headers: {
++        HttpHeaders.authorizationHeader: 'Bearer $_key',
++        'x-protocol': '$syncProtocolVersion',
++        'x-time': '${DateTime.now().millisecondsSinceEpoch}',
++      },
++      body: body,
++    );
++    if (answer.status != HttpStatus.ok) {
++      throw ServerRefusal.from(answer.status, answer.body);
++    }
++    return answer.body;
++  }
++
++  /// Sends requests to the server at [address] for real.
++  static ServerSend over(HttpClient client, Uri address) => (
++        method,
++        path, {
++        required headers,
++        required body,
++      }) async {
++        final request = await client
++            .openUrl(method, address.resolve(path))
++            .timeout(const Duration(seconds: 15));
++        headers.forEach(request.headers.set);
++        if (body.isNotEmpty) request.add(body);
++        final response =
++            await request.close().timeout(const Duration(seconds: 30));
++        final bytes = BytesBuilder(copy: false);
++        await response.forEach((chunk) {
++          if (bytes.length + chunk.length > _maxAnswerBytes) {
++            throw const FormatException('La respuesta es demasiado grande');
++          }
++          bytes.add(chunk);
++        }).timeout(const Duration(seconds: 30));
++        return (status: response.statusCode, body: bytes.takeBytes());
++      };
++
++  static const _maxAnswerBytes = 10 * 1024 * 1024;
++}
++
++/// The server understood and said no, or couldn't answer now.
++class ServerRefusal implements Exception {
++  const ServerRefusal(this.status, this.reason);
++
++  factory ServerRefusal.from(int status, List<int> body) {
++    try {
++      final data = jsonDecode(utf8.decode(body)) as Map<String, Object?>;
++      return ServerRefusal(status, data['error']! as String);
++    } on Object {
++      // Something between the phone and the server answered.
++      return ServerRefusal(status, 'unknown');
++    }
++  }
++
++  final int status;
++
++  /// One word for the app to explain, like `clock` or `key`.
++  final String reason;
++
++  /// Whether trying later may work without anyone doing anything.
++  bool get isTemporary => status >= 500 || status == 429;
++
++  @override
++  String toString() => 'ServerRefusal($status, $reason)';
++}
+diff --git a/packages/heladera_sync/lib/src/sync_client.dart b/packages/heladera_sync/lib/src/sync_client.dart
+index 1de800a..c081b9d 100644
+--- a/packages/heladera_sync/lib/src/sync_client.dart
++++ b/packages/heladera_sync/lib/src/sync_client.dart
+@@ -6,6 +6,9 @@ import 'drawing_store.dart';
+ import 'sync_image_negotiation.dart';
+ import 'sync_store.dart';
+ 
++/// Which messages a device understands. Both ends need the same one.
++const syncProtocolVersion = 4;
++
+ /// The device at the other end of a sync, however it is reached.
+ abstract interface class SyncPeer {
+   /// Checks that the other end is who it should be, and returns its id.
+diff --git a/packages/heladera_sync/lib/src/sync_host.dart b/packages/heladera_sync/lib/src/sync_host.dart
+index 8a6cd23..a0c347e 100644
+--- a/packages/heladera_sync/lib/src/sync_host.dart
++++ b/packages/heladera_sync/lib/src/sync_host.dart
+@@ -10,17 +10,24 @@ import 'sync_store.dart';
+ ///
+ /// Whoever uses it has already checked who is asking.
+ class SyncHost {
+-  SyncHost(this._store, this._images, {DateTime Function() now = DateTime.now})
+-      : _now = now;
++  SyncHost(
++    this._store,
++    this._images, {
++    DateTime Function() now = DateTime.now,
++    int maxSnapshots = 8,
++  })  : _now = now,
++        _maxSnapshots = maxSnapshots;
+ 
+   final SyncStore _store;
+   final DrawingStore _images;
+   final DateTime Function() _now;
++
++  /// How many syncs can be halfway at once.
++  final int _maxSnapshots;
+   final Map<String, _Snapshot> _snapshots = {};
+   int _generation = 0;
+ 
+   static const _snapshotLife = Duration(minutes: 5);
+-  static const _maxSnapshots = 8;
+ 
+   /// Forgets what was being negotiated and interrupts what was being exchanged.
+   void reset() {
+diff --git a/server/README.md b/server/README.md
+index 0d3ce19..417b754 100644
+--- a/server/README.md
++++ b/server/README.md
+@@ -1,8 +1,8 @@
+ # Servidor de la heladera
+ 
+-Por acá se van a sincronizar los teléfonos de cada hogar que use el plan pago. Por
+-ahora decide quién entra: crea hogares, hace invitaciones y conoce a cada teléfono
+-por su clave. Las listas todavía no pasan por acá.
++Por acá se van a sincronizar los teléfonos de cada hogar que use el plan pago. Para un
++teléfono es uno más: usa los mismos mensajes y mezcla los cambios con las mismas
++reglas, las de `packages/heladera_sync`. La app todavía no lo usa.
+ 
+ ## Probarlo
+ 
+@@ -15,6 +15,12 @@ dart run bin/server.dart
+ 
+ Después, abrí <http://localhost:8080/health>: tiene que decir `{"ok":true}`.
+ 
++Para ver dos teléfonos de mentira que nunca se encuentran y terminan iguales:
++
++```sh
++dart run example/dos_telefonos.dart
++```
++
+ ## Configuración
+ 
+ Se lee de variables de entorno:
+@@ -32,7 +38,19 @@ Se lee de variables de entorno:
+ - `POST /invites`: un código para sumar un teléfono, que sirve una vez y por un día.
+   Necesita la clave del teléfono en `Authorization: Bearer …`.
+ - `POST /invites/accept`: conecta un teléfono con ese código.
++- `GET /sync`, `POST /sync/manifest`, `/sync/images/…` y `POST /sync`: lo mismo que se
++  piden dos teléfonos entre sí. Necesitan la clave, la versión de los mensajes en
++  `X-Protocol` y la hora del teléfono en `X-Time`.
+ 
+ Cada teléfono inventa su propia clave. El servidor solo guarda la huella de las claves
+ y de los códigos, nunca los escribe en el registro, y repetir un pedido cuya respuesta
+ se perdió no hace daño.
++
++## Qué guarda
++
++- `central.sqlite`: los hogares, sus teléfonos y las invitaciones.
++- `homes/`: una carpeta por hogar, con sus listas y sus dibujos. Como mucho 5.000
++  productos y 200 MB.
++
++Cada carpeta tiene un `copy-id`, que no hay que guardar en las copias de seguridad. Así,
++cuando se recupera una, los teléfonos ven que es otra y vuelven a mandar todo.
+diff --git a/server/bin/server.dart b/server/bin/server.dart
+index 1185788..647bbc0 100644
+--- a/server/bin/server.dart
++++ b/server/bin/server.dart
+@@ -1,3 +1,4 @@
++import 'dart:async';
+ import 'dart:io';
+ 
+ import 'package:heladera_server/heladera_server.dart';
+@@ -26,8 +27,16 @@ Future<void> main() async {
+     databaseFactoryFfi,
+     path.join(data.absolute.path, 'central.sqlite'),
+   );
++  final homes = HomeStore(
++    Directory(path.join(data.absolute.path, 'homes')),
++    databaseFactoryFfi,
++  );
++  final closeIdle = Timer.periodic(
++    const Duration(minutes: 1),
++    (_) => unawaited(homes.closeIdle()),
++  );
+   final server = await shelf_io.serve(
+-    HeladeraServer(registry, setupCode: setupCode).call,
++    HeladeraServer(registry, homes, setupCode: setupCode).call,
+     InternetAddress.anyIPv4,
+     port,
+   );
+@@ -41,7 +50,9 @@ Future<void> main() async {
+     ProcessSignal.sigint.watch().first,
+     ProcessSignal.sigterm.watch().first,
+   ]);
++  closeIdle.cancel();
+   await server.close();
++  await homes.close();
+   await registry.close();
+   exit(0);
+ }
+diff --git a/server/example/dos_telefonos.dart b/server/example/dos_telefonos.dart
+new file mode 100644
+index 0000000..4f4d168
+--- /dev/null
++++ b/server/example/dos_telefonos.dart
+@@ -0,0 +1,114 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:heladera_server/heladera_server.dart';
++import 'package:heladera_sync/heladera_sync.dart';
++import 'package:path/path.dart' as path;
++import 'package:shelf/shelf_io.dart' as shelf_io;
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++
++import '../test/pretend_phone.dart';
++
++/// Dos teléfonos de mentira que nunca se ven y comparten una lista.
++///
++/// Enciende un servidor solo para esto, en un puerto libre, y al terminar borra
++/// todo lo que guardó.
++Future<void> main() async {
++  const setupCode = 'solo-para-esta-prueba';
++  const homeId = '00000000-0000-4000-8000-000000000001';
++  final folder = await Directory.systemTemp.createTemp('dos-telefonos-');
++  sqfliteFfiInit();
++  final registry = await Registry.open(
++    databaseFactoryFfi,
++    path.join(folder.path, 'central.sqlite'),
++  );
++  final homes = HomeStore(
++    Directory(path.join(folder.path, 'homes')),
++    databaseFactoryFfi,
++  );
++  final server = await shelf_io.serve(
++    HeladeraServer(
++      registry,
++      homes,
++      setupCode: setupCode,
++      log: (line) => stdout.writeln('    servidor: $line'),
++    ).call,
++    InternetAddress.loopbackIPv4,
++    0,
++  );
++  final client = HttpClient();
++  Future<PretendPhone> phone(String name, int number) => PretendPhone.inHome(
++        homeId,
++        Directory(path.join(folder.path, name)),
++        databaseFactoryFfi,
++        ServerSyncPeer.over(
++          client,
++          Uri.parse('http://127.0.0.1:${server.port}'),
++        ),
++        memberId: '00000000-0000-4000-8000-00000000001$number',
++        name: name,
++      );
++  final ana = await phone('Ana', 1);
++  final beto = await phone('Beto', 2);
++
++  Future<void> show(String title) async {
++    stdout.writeln(title);
++    for (final (name, phone) in [('Ana', ana), ('Beto', beto)]) {
++      final products = [
++        for (final MapEntry(key: product, value: (boughtAt, drawing))
++            in (await phone.products).entries)
++          '$product'
++              '${boughtAt == null ? '' : ' (comprado)'}'
++              '${drawing == null ? '' : ' con dibujo'}',
++      ];
++      stdout.writeln(
++        '  $name tiene: ${products.isEmpty ? 'nada' : products.join(', ')}',
++      );
++    }
++  }
++
++  try {
++    stdout.writeln('Ana crea el hogar e invita a Beto.');
++    await ana.createHome(setupCode);
++    await beto.accept(await ana.invite());
++
++    await ana.save(
++      'milk',
++      'Leche',
++      at: 1,
++      drawing: utf8.encode('<svg>leche</svg>'),
++    );
++    await beto.save('bread', 'Pan', at: 1);
++    await show('\nCada uno anota algo sin conexión.');
++
++    stdout.writeln('\nAna, Beto y otra vez Ana se sincronizan.');
++    await ana.sync();
++    await beto.sync();
++    await ana.sync();
++    await show('');
++
++    await ana.save('milk', 'Leche descremada', at: 3);
++    await beto.save('milk', 'Leche', at: 2, boughtAt: 2);
++    stdout
++        .writeln('\nLos dos cambian la leche a la vez: Ana el nombre, y Beto, '
++            'un poco antes, la compra.');
++    await beto.sync();
++    await ana.sync();
++    await beto.sync();
++    await show('');
++
++    final same =
++        (await ana.products).toString() == (await beto.products).toString();
++    stdout.writeln(same ? '\n✓ Quedaron iguales.' : '\n✗ Quedaron distintos.');
++    if (!same) exitCode = 1;
++  } finally {
++    client.close(force: true);
++    await server.close(force: true);
++    for (final phone in [ana, beto]) {
++      await phone.database.database.close();
++    }
++    await homes.close();
++    await registry.close();
++    await folder.delete(recursive: true);
++  }
++}
+diff --git a/server/lib/heladera_server.dart b/server/lib/heladera_server.dart
+index 996a262..8edc776 100644
+--- a/server/lib/heladera_server.dart
++++ b/server/lib/heladera_server.dart
+@@ -1,4 +1,5 @@
+ export 'src/attempt_limiter.dart';
+ export 'src/heladera_server.dart';
++export 'src/home_store.dart';
+ export 'src/refusal.dart';
+ export 'src/registry.dart';
+diff --git a/server/lib/src/heladera_server.dart b/server/lib/src/heladera_server.dart
+index ec9bc7e..76025e8 100644
+--- a/server/lib/src/heladera_server.dart
++++ b/server/lib/src/heladera_server.dart
+@@ -1,10 +1,13 @@
+ import 'dart:convert';
+ import 'dart:io';
++import 'dart:typed_data';
+ 
+ import 'package:crypto/crypto.dart';
++import 'package:heladera_sync/heladera_sync.dart';
+ import 'package:shelf/shelf.dart';
+ 
+ import 'attempt_limiter.dart';
++import 'home_store.dart';
+ import 'refusal.dart';
+ import 'registry.dart';
+ 
+@@ -12,7 +15,8 @@ import 'registry.dart';
+ class HeladeraServer {
+   /// Without a [setupCode] nobody can create homes.
+   HeladeraServer(
+-    this._registry, {
++    this._registry,
++    this._homes, {
+     String? setupCode,
+     String Function(Request request) addressOf = _connectionAddress,
+     void Function(String line) log = _toStandardOutput,
+@@ -20,17 +24,26 @@ class HeladeraServer {
+   })  : _setupCode = setupCode,
+         _addressOf = addressOf,
+         _log = log,
++        _now = now,
+         _limiter = AttemptLimiter(now: now);
+ 
+   static const _maxBodyBytes = 4 * 1024;
++
++  /// The same limits phones have with each other.
++  static const _maxSyncBytes = 1024 * 1024;
++  static const _maxImageBytes = 10 * 1024 * 1024;
++  static const _clockTolerance = Duration(minutes: 5);
++  static final _imagePath = RegExp(r'^/sync/images/([0-9a-f]{64})$');
+   static final _uuid = RegExp(
+     r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+   );
+ 
+   final Registry _registry;
++  final HomeStore _homes;
+   final String? _setupCode;
+   final String Function(Request request) _addressOf;
+   final void Function(String line) _log;
++  final DateTime Function() _now;
+   final AttemptLimiter _limiter;
+ 
+   Future<Response> call(Request request) async {
+@@ -44,12 +57,19 @@ class HeladeraServer {
+       _log('${error.runtimeType}\n$stackTrace');
+       response = _json(500, {'error': 'internal'});
+     }
+-    _log('${request.method} /${request.url.path} ${response.statusCode}');
++    // Not which drawing: the same one has the same name in every home.
++    final path = '/${request.url.path}'
++        .replaceFirst(RegExp(r'^/sync/images/.*'), '/sync/images');
++    _log('${request.method} $path ${response.statusCode}');
+     return response;
+   }
+ 
+   Future<Response> _answer(Request request) async {
+-    switch ((request.method, '/${request.url.path}')) {
++    final path = '/${request.url.path}';
++    if (path == '/sync' || path.startsWith('/sync/')) {
++      return _sync(request, path);
++    }
++    switch ((request.method, path)) {
+       case ('GET', '/health'):
+         return _json(200, {'ok': true});
+ 
+@@ -96,6 +116,76 @@ class HeladeraServer {
+     }
+   }
+ 
++  /// What phones ask each other, asked to the server.
++  Future<Response> _sync(Request request, String path) async {
++    final phone = await _phone(request);
++    if (request.headers['x-protocol'] != '$syncProtocolVersion') {
++      throw const Refusal(426, 'protocol');
++    }
++    _checkClock(request);
++    final imageHash = _imagePath.firstMatch(path)?.group(1);
++    final id = phone.memberId;
++    try {
++      switch ((request.method, path)) {
++        case ('GET', '/sync'):
++          return await _homes.use(
++            phone.homeId,
++            (home) async => _json(200, {'id': home.copyId}),
++          );
++
++        case ('POST', '/sync/manifest'):
++          final data = await _read(request, _maxSyncBytes);
++          return await _homes.use(
++            phone.homeId,
++            (home) async => _json(200, await home.negotiate(id, data)),
++          );
++
++        case ('POST', '/sync'):
++          final data = await _read(request, _maxSyncBytes);
++          return await _homes.use(
++            phone.homeId,
++            (home) async => _json(200, await home.exchange(id, data)),
++          );
++
++        case ('POST', _) when imageHash != null:
++          final bytes = await _readBytes(request, _maxImageBytes);
++          await _homes.use(
++            phone.homeId,
++            (home) => home.receiveImage(id, imageHash, bytes),
++          );
++          return _json(200, const {});
++
++        case ('GET', _) when imageHash != null:
++          final bytes = await _homes.use(
++            phone.homeId,
++            (home) => home.imageFor(id, imageHash),
++          );
++          if (bytes == null) throw const Refusal(404, 'not_found');
++          return Response.ok(
++            bytes,
++            headers: {'content-type': 'application/octet-stream'},
++          );
++
++        default:
++          throw const Refusal(404, 'not_found');
++      }
++    } on FormatException {
++      // The app can't do anything about the details.
++      throw const Refusal(400, 'sync');
++    }
++  }
++
++  /// The newest change wins, so a phone that lives in the future would always
++  /// win.
++  void _checkClock(Request request) {
++    final millis = int.tryParse(request.headers['x-time'] ?? '');
++    if (millis == null ||
++        _now().difference(DateTime.fromMillisecondsSinceEpoch(millis)).abs() >
++            _clockTolerance) {
++      throw const Refusal(400, 'clock');
++    }
++  }
++
+   /// Runs [check], which throws when the code is wrong. Only codes count as
+   /// attempts: a removed phone keeps trying its old key, and that must not block
+   /// the others on its network.
+@@ -123,12 +213,20 @@ class HeladeraServer {
+     return phone ?? (throw const Refusal(401, 'key'));
+   }
+ 
+-  Future<Map<String, Object?>> _read(Request request) async {
+-    final bytes = <int>[];
++  Future<Uint8List> _readBytes(Request request, int maxBytes) async {
++    final bytes = BytesBuilder(copy: false);
+     await for (final chunk in request.read()) {
+-      bytes.addAll(chunk);
+-      if (bytes.length > _maxBodyBytes) throw const Refusal(413, 'too_large');
++      bytes.add(chunk);
++      if (bytes.length > maxBytes) throw const Refusal(413, 'too_large');
+     }
++    return bytes.takeBytes();
++  }
++
++  Future<Map<String, Object?>> _read(
++    Request request, [
++    int maxBytes = _maxBodyBytes,
++  ]) async {
++    final bytes = await _readBytes(request, maxBytes);
+     try {
+       return jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
+     } on Object {
+diff --git a/server/lib/src/home_store.dart b/server/lib/src/home_store.dart
+new file mode 100644
+index 0000000..73705f3
+--- /dev/null
++++ b/server/lib/src/home_store.dart
+@@ -0,0 +1,226 @@
++import 'dart:convert';
++import 'dart:io';
++import 'dart:math';
++import 'dart:typed_data';
++
++import 'package:crypto/crypto.dart';
++import 'package:heladera_sync/heladera_sync.dart';
++import 'package:path/path.dart' as path;
++import 'package:sqflite_common/sqlite_api.dart';
++
++import 'refusal.dart';
++import 'registry.dart';
++
++/// The lists of every home, each in its own folder. Nothing here looks for
++/// something in more than one.
++class HomeStore {
++  HomeStore(this._root, this._factory, {DateTime Function() now = DateTime.now})
++      : _now = now;
++
++  /// Longer than a negotiation lasts, since closing a home forgets them.
++  static const idleTime = Duration(minutes: 10);
++
++  final Directory _root;
++  final DatabaseFactory _factory;
++  final DateTime Function() _now;
++  final Map<String, Future<Home>> _open = {};
++  final Map<String, Future<void>> _closing = {};
++
++  /// Runs [action] with the home open.
++  Future<T> use<T>(String homeId, Future<T> Function(Home home) action) async {
++    final opening = _open[homeId] ??= _openHome(homeId);
++    final Home home;
++    try {
++      home = await opening;
++    } catch (_) {
++      if (identical(_open[homeId], opening)) _open.remove(homeId);
++      rethrow;
++    }
++    // It may have been closed for being idle in the meantime.
++    if (!identical(_open[homeId], opening)) return use(homeId, action);
++    home._users++;
++    try {
++      return await action(home);
++    } finally {
++      home._users--;
++      home._lastUse = _now();
++    }
++  }
++
++  int get openCount => _open.length;
++
++  /// Closes the homes that nobody has used for a while.
++  Future<void> closeIdle() async {
++    for (final MapEntry(key: id, value: opening) in [..._open.entries]) {
++      try {
++        final home = await opening;
++        if (home._users == 0 && _now().difference(home._lastUse) > idleTime) {
++          await _close(id, home);
++        }
++      } on Object {
++        // Whoever was opening it already knows.
++      }
++    }
++  }
++
++  Future<void> close() async {
++    for (final MapEntry(key: id, value: opening) in [..._open.entries]) {
++      await _close(id, await opening);
++    }
++  }
++
++  Future<void> _close(String homeId, Home home) async {
++    _open.remove(homeId);
++    // Whoever opens it again waits for this.
++    try {
++      await (_closing[homeId] = home._database.database.close());
++    } finally {
++      _closing.remove(homeId);
++    }
++  }
++
++  Future<Home> _openHome(String homeId) async {
++    await _closing[homeId];
++    final folder = Directory(
++      path.join(_root.path, sha256.convert(utf8.encode(homeId)).toString()),
++    );
++    await folder.create(recursive: true);
++    final file = File(path.join(folder.path, 'heladera.sqlite'));
++    final isNew = !await file.exists();
++    final database = await HouseholdDatabase.open(_factory, file.path);
++    // Always, in case it stopped halfway the first time. The rest arrives from
++    // the phones.
++    await database.database.insert(
++      'household',
++      {'id': homeId, 'name': ''},
++      conflictAlgorithm: ConflictAlgorithm.ignore,
++    );
++    return Home._(
++      folder,
++      file,
++      database,
++      await _copyId(folder, isNew: isNew),
++      _now,
++    );
++  }
++
++  /// Phones remember how far they got with each copy of a home. A restored one
++  /// is behind, so it must not be taken for the one they knew: without this
++  /// file, which backups leave out, it gets a new name and they start over.
++  Future<String> _copyId(Directory folder, {required bool isNew}) async {
++    final file = File(path.join(folder.path, 'copy-id'));
++    if (!isNew && await file.exists()) return file.readAsString();
++    final random = Random.secure();
++    final id =
++        'server-${base64Url.encode(List.generate(18, (_) => random.nextInt(256)))}';
++    await file.writeAsString(id, flush: true);
++    return id;
++  }
++}
++
++/// The lists of one home. It syncs like another phone that never asks.
++class Home {
++  Home._(
++    this._folder,
++    this._file,
++    this._database,
++    this.copyId,
++    DateTime Function() now,
++  ) : _lastUse = now() {
++    final drawings = DrawingStore(documentsDirectory: () async => _folder);
++    _host = SyncHost(
++      SyncStore(_database, imageStorage: drawings),
++      drawings,
++      now: now,
++      maxSnapshots: Registry.maxPhones * 2,
++    );
++  }
++
++  static const maxProducts = 5000;
++  static const maxBytes = 200 * 1024 * 1024;
++
++  final Directory _folder;
++  final File _file;
++  final HouseholdDatabase _database;
++  final String copyId;
++  late final SyncHost _host;
++  int _users = 0;
++  DateTime _lastUse;
++
++  /// What the drawings take. It may be too much, as it doesn't notice the ones
++  /// that are deleted, so it is measured again before refusing anything.
++  int? _drawingBytes;
++
++  Future<Map<String, Object?>> negotiate(
++    String memberId,
++    Map<String, Object?> request,
++  ) =>
++      _host.negotiate(memberId, request);
++
++  Future<void> receiveImage(
++    String memberId,
++    String hash,
++    Uint8List bytes,
++  ) async {
++    await _checkSpaceFor(bytes.length);
++    await _host.receiveImage(memberId, hash, bytes);
++    _drawingBytes = _drawingBytes! + bytes.length;
++  }
++
++  Future<Uint8List?> imageFor(String memberId, String hash) =>
++      _host.imageFor(memberId, hash);
++
++  Future<Map<String, Object?>> exchange(
++    String memberId,
++    Map<String, Object?> request,
++  ) async {
++    await _checkProducts(request['changes']);
++    return _host.exchange(memberId, request);
++  }
++
++  Future<void> _checkSpaceFor(int bytes) async {
++    final used = await _file.length();
++    _drawingBytes ??= await _measureDrawings();
++    if (used + _drawingBytes! + bytes <= maxBytes) return;
++    _drawingBytes = await _measureDrawings();
++    if (used + _drawingBytes! + bytes > maxBytes) {
++      throw const Refusal(403, 'no_space');
++    }
++  }
++
++  Future<int> _measureDrawings() async {
++    final drawings = Directory(path.join(_folder.path, 'drawings'));
++    if (!await drawings.exists()) return 0;
++    var bytes = 0;
++    await for (final file in drawings.list()) {
++      bytes += (await file.stat()).size;
++    }
++    return bytes;
++  }
++
++  /// A home that is full can still change and delete what it has.
++  Future<void> _checkProducts(Object? changes) async {
++    if (changes is! List) return;
++    final added = <String>{};
++    final deleted = <String>{};
++    for (final change in changes) {
++      if (change case {'table': 'product', 'row': {'id': final String id}}) {
++        (change['row']['deleted_at'] == null ? added : deleted).add(id);
++      }
++    }
++    if (added.isEmpty) return;
++    await _checkSpaceFor(0);
++    final current = {
++      for (final row in await _database.database.query(
++        'product',
++        columns: ['id'],
++        where: 'deleted_at IS NULL',
++      ))
++        row['id']! as String,
++    };
++    final after = current.union(added).difference(deleted);
++    if (after.length > maxProducts && after.length > current.length) {
++      throw const Refusal(403, 'too_many_products');
++    }
++  }
++}
+diff --git a/server/test/heladera_server_test.dart b/server/test/heladera_server_test.dart
+index b92d706..3c2b257 100644
+--- a/server/test/heladera_server_test.dart
++++ b/server/test/heladera_server_test.dart
+@@ -29,6 +29,7 @@ void main() {
+   late Directory directory;
+   late String databasePath;
+   late Registry registry;
++  late HomeStore homes;
+   late HeladeraServer server;
+   late DateTime time;
+   late String address;
+@@ -46,8 +47,10 @@ void main() {
+       databasePath,
+       now: () => time,
+     );
++    homes = HomeStore(Directory('${directory.path}/homes'), databaseFactoryFfi);
+     server = HeladeraServer(
+       registry,
++      homes,
+       setupCode: _setupCode,
+       addressOf: (_) => address,
+       log: log.add,
+@@ -127,7 +130,7 @@ void main() {
+     expectRefusal(await createHome(setupCode: ''), 403, 'setup_code');
+     expectRefusal(await invite(), 401, 'key');
+ 
+-    server = HeladeraServer(registry, log: log.add);
++    server = HeladeraServer(registry, homes, log: log.add);
+     expectRefusal(await createHome(setupCode: ''), 403, 'setup_code');
+   });
+ 
+@@ -292,7 +295,7 @@ void main() {
+     final code = await inviteCode();
+     await accept(code);
+     await createHome(setupCode: 'guess');
+-    server = HeladeraServer(_BrokenRegistry(), log: log.add);
++    server = HeladeraServer(_BrokenRegistry(), homes, log: log.add);
+     expectRefusal(await invite(), 500, 'internal');
+ 
+     final files = [
+@@ -318,7 +321,7 @@ void main() {
+       databasePath,
+       now: () => time,
+     );
+-    server = HeladeraServer(registry, log: log.add);
++    server = HeladeraServer(registry, homes, log: log.add);
+     expect((await invite()).status, 200);
+     expect((await accept(code)).status, 200);
+   });
+diff --git a/server/test/pretend_phone.dart b/server/test/pretend_phone.dart
+new file mode 100644
+index 0000000..da58c16
+--- /dev/null
++++ b/server/test/pretend_phone.dart
+@@ -0,0 +1,172 @@
++import 'dart:convert';
++import 'dart:io';
++import 'dart:math';
++import 'dart:typed_data';
++
++import 'package:heladera_sync/heladera_sync.dart';
++import 'package:sqflite_common/sqlite_api.dart';
++
++/// What a phone keeps and how it syncs, without the app around it.
++class PretendPhone {
++  PretendPhone._(
++    this.memberId,
++    this.homeId,
++    this.database,
++    this.drawings,
++    this._send,
++  );
++
++  /// A phone that already has the home, but isn't connected to the server.
++  static Future<PretendPhone> inHome(
++    String homeId,
++    Directory folder,
++    DatabaseFactory factory,
++    ServerSend send, {
++    required String memberId,
++    required String name,
++  }) async {
++    await folder.create(recursive: true);
++    final database =
++        await HouseholdDatabase.open(factory, '${folder.path}/phone.sqlite');
++    await database.database.transaction((transaction) async {
++      await transaction.insert('household', {'id': homeId, 'name': 'Casa'});
++      await transaction.insert(
++        'list',
++        firstListOf(homeId, sequence: await database.nextSequence(transaction)),
++      );
++      await transaction.insert('member', {
++        'id': memberId,
++        'household_id': homeId,
++        'name': name,
++        'updated_at': 1,
++        'seq': await database.nextSequence(transaction),
++      });
++    });
++    return PretendPhone._(
++      memberId,
++      homeId,
++      database,
++      DrawingStore(documentsDirectory: () async => folder),
++      send,
++    );
++  }
++
++  final String memberId;
++  final String homeId;
++  final HouseholdDatabase database;
++  final DrawingStore drawings;
++  final ServerSend _send;
++  final String key = base64Url.encode(
++    List.generate(32, (_) => Random.secure().nextInt(256)),
++  );
++
++  late final peer = ServerSyncPeer(send: _send, key: key);
++  late final _store = SyncStore(database, imageStorage: drawings);
++
++  Future<void> sync({SyncPeer? through}) => SyncClient(_store, drawings)
++      .syncWith(through ?? peer, isCurrent: () => true);
++
++  Future<Map<String, Object?>> _ask(
++    String path, {
++    Map<String, Object?> data = const {},
++    Map<String, String> headers = const {},
++  }) async {
++    final answer = await _send(
++      'POST',
++      path,
++      headers: headers,
++      body: utf8.encode(jsonEncode(data)),
++    );
++    if (answer.status != 200) {
++      throw ServerRefusal.from(answer.status, answer.body);
++    }
++    return jsonDecode(utf8.decode(answer.body)) as Map<String, Object?>;
++  }
++
++  Future<void> createHome(String setupCode) => _ask(
++        '/homes',
++        data: {'home_id': homeId, 'member_id': memberId, 'key': key},
++        headers: {'x-setup-code': setupCode},
++      );
++
++  Future<String> invite() async => (await _ask(
++        '/invites',
++        headers: {'authorization': 'Bearer $key'},
++      ))['code']! as String;
++
++  Future<void> accept(String code) => _ask(
++        '/invites/accept',
++        data: {'code': code, 'member_id': memberId, 'key': key},
++      );
++
++  /// Adds or changes a product, like someone using the app at [at].
++  Future<void> save(
++    String id,
++    String name, {
++    required int at,
++    int? boughtAt,
++    int? deletedAt,
++    String? listId,
++    Uint8List? drawing,
++  }) async {
++    final image = drawing == null ? null : await drawings.save(drawing);
++    await database.database.transaction((transaction) async {
++      final rows = await transaction.query('product',
++          where: 'id = ?', whereArgs: [id], limit: 1);
++      final known = rows.isEmpty ? const <String, Object?>{} : rows.first;
++      await transaction.insert(
++        'product',
++        {
++          'id': id,
++          'list_id': listId ?? firstListIdOf(homeId),
++          'name': name,
++          'lasts_days': 5,
++          'last_bought_at': boughtAt,
++          'updated_at': at,
++          'deleted_at': deletedAt,
++          'seq': await database.nextSequence(transaction),
++          'last_writer_member_id': memberId,
++          'image_src': image ?? known['image_src'],
++          'image_updated_at': image == null ? known['image_updated_at'] : at,
++        },
++        conflictAlgorithm: ConflictAlgorithm.replace,
++      );
++    });
++  }
++
++  /// A list that only this phone has.
++  Future<void> addPrivateList(String id, String name) =>
++      database.database.transaction((transaction) async {
++        await transaction.insert('list', {
++          ...firstListOf(
++            homeId,
++            sequence: await database.nextSequence(transaction),
++          ),
++          'id': id,
++          'household_id': null,
++          'name': name,
++        });
++      });
++
++  /// What each product says: its name, when it was bought and its drawing.
++  Future<Map<String, (int?, String?)>> get products async => {
++        for (final row in await database.database.query(
++          'product',
++          where: 'deleted_at IS NULL',
++          orderBy: 'name',
++        ))
++          row['name']! as String: (
++            row['last_bought_at'] as int?,
++            switch (await drawings.read(row['image_src'] as String?)) {
++              null => null,
++              final bytes => utf8.decode(bytes),
++            },
++          ),
++      };
++
++  Future<List<String>> get people async => [
++        for (final row
++            in await database.database.query('member', orderBy: 'name'))
++          row['name']! as String,
++      ];
++}
+diff --git a/server/test/sync_test.dart b/server/test/sync_test.dart
+new file mode 100644
+index 0000000..58c8205
+--- /dev/null
++++ b/server/test/sync_test.dart
+@@ -0,0 +1,485 @@
++import 'dart:convert';
++import 'dart:io';
++import 'dart:typed_data';
++
++import 'package:crypto/crypto.dart';
++import 'package:heladera_server/heladera_server.dart';
++import 'package:heladera_sync/heladera_sync.dart';
++import 'package:shelf/shelf.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:test/test.dart';
++
++import 'pretend_phone.dart';
++
++const _setupCode = 'a-long-setup-code';
++
++String _uuid(int number) =>
++    '00000000-0000-4000-8000-${'$number'.padLeft(12, '0')}';
++
++Uint8List _drawing(String text) => utf8.encode('<svg>$text</svg>');
++
++Matcher _refusal(int status, String reason) => throwsA(
++      isA<ServerRefusal>()
++          .having((refusal) => refusal.status, 'status', status)
++          .having((refusal) => refusal.reason, 'reason', reason),
++    );
++
++/// Loses the answer after the server did its part.
++class _LosesTheAnswer implements SyncPeer {
++  _LosesTheAnswer(this._peer);
++  final SyncPeer _peer;
++
++  @override
++  Future<Map<String, Object?>> exchange(Map<String, Object?> request) async {
++    await _peer.exchange(request);
++    throw const SocketException('lost');
++  }
++
++  @override
++  Future<String> identify() => _peer.identify();
++  @override
++  Future<Map<String, Object?>> negotiate(Map<String, Object?> request) =>
++      _peer.negotiate(request);
++  @override
++  Future<void> sendImage(String hash, Uint8List bytes) =>
++      _peer.sendImage(hash, bytes);
++  @override
++  Future<Uint8List> getImage(String hash) => _peer.getImage(hash);
++}
++
++void main() {
++  late Directory directory;
++  late Directory homesFolder;
++  late Registry registry;
++  late HomeStore homes;
++  late HeladeraServer server;
++  late Duration ahead;
++  late List<String> log;
++  late PretendPhone ana;
++  late PretendPhone beto;
++
++  DateTime now() => DateTime.now().add(ahead);
++
++  HomeStore openHomes() => HomeStore(homesFolder, databaseFactoryFfi, now: now);
++  HeladeraServer openServer() => HeladeraServer(
++        registry,
++        homes,
++        setupCode: _setupCode,
++        log: log.add,
++        now: now,
++      );
++
++  Future<({int status, Uint8List body})> send(
++    String method,
++    String path, {
++    required Map<String, String> headers,
++    required List<int> body,
++  }) async {
++    final response = await server(
++      Request(
++        method,
++        Uri.parse('http://server$path'),
++        headers: headers,
++        body: body,
++      ),
++    );
++    final bytes = await response.read().expand((chunk) => chunk).toList();
++    return (status: response.statusCode, body: Uint8List.fromList(bytes));
++  }
++
++  Future<PretendPhone> phone(int home, int member, String name) async {
++    final phone = await PretendPhone.inHome(
++      _uuid(home),
++      Directory('${directory.path}/$name'),
++      databaseFactoryFfi,
++      send,
++      memberId: _uuid(member),
++      name: name,
++    );
++    addTearDown(phone.database.database.close);
++    return phone;
++  }
++
++  /// Sends [changes] without a phone that checks them first.
++  Future<void> exchange(
++    PretendPhone phone,
++    List<Map<String, Object?>> changes,
++  ) async {
++    final request = {
++      'since': 0,
++      'cursor': 1,
++      'changes': changes,
++      'image_hashes': <String>[],
++    };
++    final manifest = await phone.peer.negotiate(request);
++    await phone.peer
++        .exchange({...request, 'snapshot_id': manifest['snapshot_id']});
++  }
++
++  setUpAll(sqfliteFfiInit);
++  setUp(() async {
++    directory = await Directory.systemTemp.createTemp('sync-');
++    homesFolder = Directory('${directory.path}/homes');
++    ahead = Duration.zero;
++    log = [];
++    registry = await Registry.open(
++      databaseFactoryFfi,
++      '${directory.path}/central.sqlite',
++    );
++    homes = openHomes();
++    server = openServer();
++    ana = await phone(1, 1, 'Ana');
++    beto = await phone(1, 2, 'Beto');
++    await ana.createHome(_setupCode);
++    await beto.accept(await ana.invite());
++  });
++  tearDown(() async {
++    await homes.close();
++    await registry.close();
++    await directory.delete(recursive: true);
++  });
++
++  test('two phones that never meet end up the same', () async {
++    await ana.save('milk', 'Leche',
++        at: 10, boughtAt: 50, drawing: _drawing('L'));
++    await beto.save('bread', 'Pan', at: 10, drawing: _drawing('P'));
++    await ana.sync();
++    await beto.sync();
++    await ana.sync();
++    for (final phone in [ana, beto]) {
++      expect(await phone.products, {
++        'Leche': (50, '<svg>L</svg>'),
++        'Pan': (null, '<svg>P</svg>'),
++      });
++      expect(await phone.people, ['Ana', 'Beto']);
++    }
++
++    // Both change the same one without knowing of the other.
++    await ana.save('milk', 'Leche entera', at: 30, boughtAt: 50);
++    await beto.save('milk', 'Leche', at: 20, boughtAt: 90);
++    await beto.save('bread', 'Pan', at: 20, deletedAt: 20);
++    await beto.sync();
++    await ana.sync();
++    await beto.sync();
++    for (final phone in [ana, beto]) {
++      // The newest name and the newest purchase.
++      expect(await phone.products, {'Leche entera': (90, '<svg>L</svg>')});
++    }
++  });
++
++  test('a home never sees or changes another one', () async {
++    final eva = await phone(2, 3, 'Eva');
++    await eva.createHome(_setupCode);
++    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
++    await eva.save('milk', 'Vino', at: 99);
++    await ana.sync();
++    await eva.sync();
++    await ana.sync();
++    expect(await ana.products, {'Leche': (null, '<svg>L</svg>')});
++    expect(await eva.products, {'Vino': (null, null)});
++    expect(await eva.people, ['Eva']);
++
++    // Not even asking for it by name, or pretending to be from there.
++    final hash = (await ana.drawings.availableHashes([
++      for (final row in await ana.database.database.query('product'))
++        row['image_src']! as String,
++    ]))
++        .single;
++    await expectLater(eva.peer.getImage(hash), _refusal(404, 'not_found'));
++    final intruder = await phone(1, 4, 'Intruso');
++    await expectLater(intruder.sync(), _refusal(401, 'key'));
++    Future<void> sendList(String householdId) => exchange(eva, [
++          {
++            'table': 'list',
++            'row': {
++              ...firstListOf(ana.homeId, sequence: 1),
++              'household_id': householdId,
++              'name': 'Mía',
++              'updated_at': 99,
++            }..remove('seq'),
++          },
++        ]);
++    await expectLater(sendList(ana.homeId), _refusal(400, 'sync'));
++    // It was only because of the home. Even with the same id, it is another list.
++    await sendList(eva.homeId);
++    await ana.sync();
++    expect(
++      (await ana.database.database.query('list')).map((row) => row['name']),
++      ['Súper'],
++    );
++  });
++
++  test('nothing of a private list reaches the server', () async {
++    await ana.addPrivateList('secret-list', 'Regalos');
++    await ana.save(
++      'secret-product',
++      'Bufanda',
++      at: 10,
++      listId: 'secret-list',
++      drawing: _drawing('bufanda'),
++    );
++    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('leche'));
++    final traffic = <int>[];
++    final listening = ServerSyncPeer(
++      key: ana.key,
++      send: (method, path, {required headers, required body}) {
++        traffic
++          ..addAll(utf8.encode(path))
++          ..addAll(body);
++        return send(method, path, headers: headers, body: body);
++      },
++    );
++    await ana.sync(through: listening);
++    await homes.close();
++
++    final files = [
++      for (final file in homesFolder.listSync(recursive: true))
++        if (file is File) ...[file.path, latin1.decode(file.readAsBytesSync())],
++    ].join();
++    final sent = latin1.decode(traffic);
++    // The shared one did arrive, by the same way.
++    for (final place in [files, sent]) {
++      expect(place, contains('Leche'));
++      expect(place, contains('<svg>leche</svg>'));
++      expect(place, contains(sha256.convert(_drawing('leche')).toString()));
++      for (final secret in [
++        'secret',
++        'Regalos',
++        'Bufanda',
++        'bufanda',
++        // Not even which drawing it is.
++        sha256.convert(_drawing('bufanda')).toString(),
++      ]) {
++        expect(place, isNot(contains(secret)));
++      }
++    }
++  });
++
++  test('an answer that gets lost is fixed by syncing again', () async {
++    await beto.save('bread', 'Pan', at: 10);
++    await beto.sync();
++    await ana.save('milk', 'Leche', at: 10);
++    await expectLater(
++      ana.sync(through: _LosesTheAnswer(ana.peer)),
++      throwsA(isA<SocketException>()),
++    );
++    expect((await ana.products).keys, ['Leche']);
++    await ana.sync();
++    await beto.sync();
++    expect((await ana.products).keys, ['Leche', 'Pan']);
++    expect((await beto.products).keys, ['Leche', 'Pan']);
++  });
++
++  test('a server restored from a backup gets everything back', () async {
++    await ana.save('milk', 'Leche', at: 10);
++    await ana.sync();
++    await beto.sync();
++    // Backups leave out the name of the copy.
++    await homes.close();
++    final home = homesFolder.listSync().single as Directory;
++    final backup = File('${home.path}/heladera.sqlite').readAsBytesSync();
++    homes = openHomes();
++    server = openServer();
++
++    await ana.save('bread', 'Pan', at: 20);
++    await ana.sync();
++    await homes.close();
++    home.listSync().forEach((file) => file.deleteSync(recursive: true));
++    File('${home.path}/heladera.sqlite').writeAsBytesSync(backup);
++    homes = openHomes();
++    server = openServer();
++
++    await ana.sync();
++    await beto.sync();
++    expect((await beto.products).keys, ['Leche', 'Pan']);
++  });
++
++  test('even a server that lost a home gets it back', () async {
++    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
++    await ana.sync();
++    await homes.close();
++    final home = homesFolder.listSync().single as Directory;
++    for (final file in home.listSync()) {
++      if (!file.path.endsWith('copy-id')) file.deleteSync(recursive: true);
++    }
++    homes = openHomes();
++    server = openServer();
++    await ana.sync();
++    await beto.sync();
++    expect(await beto.products, {'Leche': (null, '<svg>L</svg>')});
++  });
++
++  test('a home that was left half made works the next time', () async {
++    await ana.sync();
++    await homes.close();
++    final home = homesFolder.listSync().single as Directory;
++    home.listSync().forEach((file) => file.deleteSync(recursive: true));
++    final empty = await HouseholdDatabase.open(
++      databaseFactoryFfi,
++      '${home.path}/heladera.sqlite',
++    );
++    await empty.close();
++    homes = openHomes();
++    server = openServer();
++
++    await ana.save('milk', 'Leche', at: 10);
++    await ana.sync();
++    await beto.sync();
++    expect((await beto.products).keys, ['Leche']);
++  });
++
++  test('both phones can sync at the same time', () async {
++    for (var i = 0; i < 5; i++) {
++      await ana.save('a$i', 'Ana $i', at: i, drawing: _drawing('a$i'));
++      await beto.save('b$i', 'Beto $i', at: i, drawing: _drawing('b$i'));
++      await Future.wait([ana.sync(), beto.sync()]);
++    }
++    await ana.sync();
++    await beto.sync();
++    await ana.sync();
++    expect(await ana.products, hasLength(10));
++    expect(await beto.products, await ana.products);
++  });
++
++  test('homes close when nobody uses them, and open again', () async {
++    await ana.save('milk', 'Leche', at: 10);
++    await ana.sync();
++    ahead = const Duration(minutes: 9);
++    await homes.closeIdle();
++    expect(homes.openCount, 1);
++    ahead = const Duration(minutes: 11);
++    // Someone arrives while it is closing.
++    final closing = homes.closeIdle();
++    final answers = await Future.wait([
++      for (var i = 0; i < 3; i++)
++        homes.use(
++          _uuid(1),
++          (home) async => (await home.negotiate('x', {
++            'since': 0,
++            'changes': <Object?>[],
++            'image_hashes': <Object?>[],
++          }))['cursor'],
++        ),
++    ]);
++    await closing;
++    expect(answers.toSet(), hasLength(1));
++
++    ahead = const Duration(minutes: 30);
++    await homes.closeIdle();
++    expect(homes.openCount, 0);
++    ahead = Duration.zero;
++    await beto.sync();
++    expect((await beto.products).keys, ['Leche']);
++  });
++
++  test('a home in use is not closed', () async {
++    await homes.use(_uuid(1), (home) async {
++      ahead = const Duration(hours: 1);
++      await homes.closeIdle();
++      expect(homes.openCount, 1);
++    });
++  });
++
++  test('a phone with the wrong time is told so', () async {
++    for (final (minutes, accepted) in [(4, true), (6, false), (-6, false)]) {
++      ahead = Duration(minutes: minutes);
++      await expectLater(
++        ana.sync(),
++        accepted ? completes : _refusal(400, 'clock'),
++        reason: '$minutes minutes',
++      );
++    }
++  });
++
++  test('an app that speaks another version is told to update', () async {
++    final old = ServerSyncPeer(
++      key: ana.key,
++      send: (method, path, {required headers, required body}) => send(
++        method,
++        path,
++        headers: {...headers, 'x-protocol': '3'},
++        body: body,
++      ),
++    );
++    await expectLater(ana.sync(through: old), _refusal(426, 'protocol'));
++  });
++
++  test('a removed phone stops syncing, the others do not', () async {
++    await registry
++        .removePhone(ConnectedPhone(homeId: _uuid(1), memberId: _uuid(2)));
++    await expectLater(beto.sync(), _refusal(401, 'key'));
++    await ana.sync();
++  });
++
++  test('a full home can change and delete, but not add', () async {
++    await ana.sync();
++    Map<String, Object?> product(String id, {int? deletedAt}) => {
++          'table': 'product',
++          'row': {
++            'id': id,
++            'list_id': firstListIdOf(ana.homeId),
++            'name': 'P',
++            'lasts_days': 1,
++            'updated_at': deletedAt ?? 1,
++            'deleted_at': deletedAt,
++            'last_writer_member_id': '',
++          },
++        };
++    for (var start = 0; start < Home.maxProducts; start += 1000) {
++      await exchange(ana, [
++        for (var i = start; i < start + 1000; i++) product('p$i'),
++      ]);
++    }
++    await expectLater(
++      exchange(ana, [product('extra')]),
++      _refusal(403, 'too_many_products'),
++    );
++    await exchange(ana, [product('p1')]);
++    await exchange(ana, [product('p2', deletedAt: 2), product('extra')]);
++    await expectLater(
++      exchange(ana, [product('more')]),
++      _refusal(403, 'too_many_products'),
++    );
++  });
++
++  test('drawings have a limit of space, and deleting makes room', () async {
++    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
++    await ana.sync();
++    final home = homesFolder.listSync().single as Directory;
++    final big = File('${home.path}/drawings/big')..createSync(recursive: true);
++    big.openSync(mode: FileMode.write)
++      ..truncateSync(Home.maxBytes)
++      ..closeSync();
++    await homes.close();
++    homes = openHomes();
++    server = openServer();
++
++    await ana.save('bread', 'Pan', at: 10, drawing: _drawing('P'));
++    await expectLater(ana.sync(), _refusal(403, 'no_space'));
++    big.deleteSync();
++    await ana.sync();
++    await beto.sync();
++    expect((await beto.products)['Pan'], (null, '<svg>P</svg>'));
++  });
++
++  test('the log says what was asked, not what was in it', () async {
++    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
++    await ana.sync();
++    await expectLater(
++      ana.peer.negotiate({'changes': 'Leche'}),
++      _refusal(400, 'sync'),
++    );
++    expect(log, contains('POST /sync 200'));
++    expect(log, contains('POST /sync/images 200'));
++    final text = log.join('\n');
++    for (final secret in [
++      'Leche',
++      'Ana',
++      _uuid(1),
++      ana.key,
++      sha256.convert(_drawing('L')).toString(),
++    ]) {
++      expect(text, isNot(contains(secret)));
++    }
++  });
++}
