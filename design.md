@@ -827,3 +827,72 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
 - Private lists don't leave the phone here either, but whoever runs the server can read
   the shared ones: it has to, in order to merge them.
 - The log has no names, products, keys or drawings.
+
+### Joining
+
+```mermaid
+sequenceDiagram
+  participant A as Ana's phone
+  participant S as Server
+  participant B as Beto's phone
+  A->>A: Makes up its key
+  A->>S: POST /homes {home, who I am, my key} + setup code
+  S-->>A: OK
+  A->>S: POST /invites + Ana's key
+  S-->>A: {code, expires in a day}
+  A->>B: Shows the code as a QR
+  B->>B: Makes up its key
+  B->>S: POST /invites/accept {code, who I am, my key}
+  S-->>B: {home}
+```
+
+### One sync
+
+```mermaid
+sequenceDiagram
+  participant A as Phone
+  participant S as Server
+  Note over A,S: Every request has the phone's key, its time and the version of the messages
+  A->>S: GET /sync
+  S-->>A: {id of this copy of the home}
+  A->>A: Looks up how far it got with that copy
+  A->>S: POST /sync/manifest {since, my changes, the drawings I have}
+  S-->>A: {its changes, which drawings to send, which ones to fetch}
+  Note over A,S: Nothing has been saved yet
+  A->>S: POST /sync/images/... (only the ones the server lacks)
+  S-->>A: OK
+  A->>S: GET /sync/images/... (only the ones the phone lacks)
+  S-->>A: The drawing
+  A->>S: POST /sync {the same changes}
+  S->>S: Merges them
+  S-->>A: {its changes, how far they go}
+  A->>A: Merges them and remembers how far it got
+```
+
+### Two phones adding something at once
+
+The numbers are simplified: lists and people count as changes too.
+
+```mermaid
+sequenceDiagram
+  participant A as Ana's phone
+  participant S as Server
+  participant B as Beto's phone
+  Note over A: Adds milk
+  Note over B: Adds bread
+  A->>S: manifest {milk}
+  S-->>A: nothing new
+  B->>S: manifest {bread}
+  S-->>B: nothing new
+  A->>S: sync {milk}
+  S->>S: Saves milk as change 1
+  S-->>A: done, you are at 0
+  B->>S: sync {bread}
+  S->>S: Saves bread as change 2
+  S-->>B: done, you are at 0
+  Note over A,B: Nobody was told of changes 1 and 2, so neither is marked as seen
+  A->>S: next sync, since 0
+  S-->>A: milk, bread
+  B->>S: next sync, since 0
+  S-->>B: milk, bread
+```

@@ -25,6 +25,7 @@ class Registry {
   static const maxPhones = 20;
   static const inviteLife = Duration(days: 1);
   static const _maxInvites = 20;
+  static const _seenEvery = Duration(hours: 1);
 
   final Database _database;
   final DateTime Function() _now;
@@ -172,12 +173,16 @@ class Registry {
       limit: 1,
     );
     if (rows.isEmpty) return null;
-    await _database.update(
-      'phone',
-      {'last_seen_at': _millis},
-      where: 'key_hash = ?',
-      whereArgs: [_fingerprint(key)],
-    );
+    // Writing takes longer than everything else here, so not every time.
+    final lastSeen = rows.first['last_seen_at']! as int;
+    if (_millis - lastSeen >= _seenEvery.inMilliseconds) {
+      await _database.update(
+        'phone',
+        {'last_seen_at': _millis},
+        where: 'key_hash = ?',
+        whereArgs: [_fingerprint(key)],
+      );
+    }
     return ConnectedPhone(
       homeId: rows.first['home_id']! as String,
       memberId: rows.first['member_id']! as String,

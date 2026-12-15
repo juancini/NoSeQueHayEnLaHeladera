@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -45,6 +46,57 @@ class _LosesTheAnswer implements SyncPeer {
       _peer.sendImage(hash, bytes);
   @override
   Future<Uint8List> getImage(String hash) => _peer.getImage(hash);
+}
+
+/// Makes two syncs take turns: 'ABBA…' says whose request is next.
+class _Turns {
+  _Turns(this._order);
+
+  final String _order;
+  int _next = 0;
+  final _moved = StreamController<void>.broadcast(sync: true);
+
+  Future<T> take<T>(String who, Future<T> Function() request) async {
+    while (_order[_next] != who) {
+      await _moved.stream.first;
+    }
+    final answer = await request();
+    _next++;
+    _moved.add(null);
+    return answer;
+  }
+}
+
+class _InTurns implements SyncPeer {
+  _InTurns(this._who, this._turns, this._peer);
+
+  final String _who;
+  final _Turns _turns;
+  final SyncPeer _peer;
+
+  @override
+  Future<String> identify() => _turns.take(_who, _peer.identify);
+  @override
+  Future<Map<String, Object?>> negotiate(Map<String, Object?> request) =>
+      _turns.take(_who, () => _peer.negotiate(request));
+  @override
+  Future<Map<String, Object?>> exchange(Map<String, Object?> request) =>
+      _turns.take(_who, () => _peer.exchange(request));
+  @override
+  Future<void> sendImage(String hash, Uint8List bytes) =>
+      _peer.sendImage(hash, bytes);
+  @override
+  Future<Uint8List> getImage(String hash) => _peer.getImage(hash);
+}
+
+/// Every way of mixing [a] requests of Ana with [b] of Beto.
+Iterable<String> _orders(int a, int b) sync* {
+  if (a == 0 || b == 0) {
+    yield 'A' * a + 'B' * b;
+    return;
+  }
+  yield* _orders(a - 1, b).map((rest) => 'A$rest');
+  yield* _orders(a, b - 1).map((rest) => 'B$rest');
 }
 
 void main() {
@@ -339,6 +391,31 @@ void main() {
     await ana.sync();
     expect(await ana.products, hasLength(10));
     expect(await beto.products, await ana.products);
+  });
+
+  test('two people adding at once lose nothing, in any order', () async {
+    final orders = _orders(3, 3).toList();
+    expect(orders, hasLength(20));
+    for (final (i, order) in orders.indexed) {
+      // A new product each, and both change the same one.
+      await ana.save('a$i', 'Ana $order', at: i);
+      await beto.save('b$i', 'Beto $order', at: i);
+      await ana.save('both', 'Leche $order', at: 100 + i, boughtAt: i);
+      await beto.save('both', 'Leche', at: 50 + i, boughtAt: 1000 + i);
+      final turns = _Turns(order);
+      await Future.wait([
+        ana.sync(through: _InTurns('A', turns, ana.peer)),
+        beto.sync(through: _InTurns('B', turns, beto.peer)),
+      ]);
+      // Whoever finished first may need one more to see the other's.
+      await ana.sync();
+      await beto.sync();
+      await ana.sync();
+      final products = await ana.products;
+      expect(products, hasLength(2 * (i + 1) + 1), reason: order);
+      expect(products['Leche $order'], (1000 + i, null), reason: order);
+      expect(await beto.products, products, reason: order);
+    }
   });
 
   test('homes close when nobody uses them, and open again', () async {

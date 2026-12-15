@@ -312,6 +312,36 @@ void main() {
     }
   });
 
+  test('when a phone was last seen is known to the hour', () async {
+    await createHome();
+    final start = time;
+    Future<Duration> seenAfter(Duration wait) async {
+      time = start.add(wait);
+      await invite();
+      await registry.close();
+      final database = await databaseFactoryFfi.openDatabase(
+        databasePath,
+        options: OpenDatabaseOptions(version: 1),
+      );
+      final phone = (await database.query('phone')).single;
+      await database.close();
+      registry = await Registry.open(
+        databaseFactoryFfi,
+        databasePath,
+        now: () => time,
+      );
+      server = HeladeraServer(registry, homes, log: log.add, now: () => time);
+      return DateTime.fromMillisecondsSinceEpoch(phone['last_seen_at']! as int)
+          .difference(start);
+    }
+
+    expect(await seenAfter(const Duration(minutes: 59)), Duration.zero);
+    expect(
+      await seenAfter(const Duration(minutes: 61)),
+      const Duration(minutes: 61),
+    );
+  });
+
   test('everything is still there after restarting', () async {
     await createHome();
     final code = await inviteCode();
