@@ -116,8 +116,9 @@ An app that remembers for you what needs to be bought for the house!
   background does not intercept input or draw over screen content.
 
 - **Sync with other people in the household**
-  - Over local WiFi / LAN, no server, no third parties.
-  - Homes with the paid plan will sync through a server (section 16).
+  - Over local WiFi / LAN, with no server and no third parties.
+  - From anywhere, through our server, for homes with the paid plan. The server
+    exists but the app doesn't use it yet (see [Server](#16-server-in-progress)).
   - Consolidates the lists of everyone in the house.
 
 ### Non-functional
@@ -133,41 +134,70 @@ An app that remembers for you what needs to be bought for the house!
  
 - Quantities. A product lasts `lasts_days` whether you bought 1 or 20.
 - Purchase history / analytics.
-- Syncing when not on the same network.
+- Syncing when not on the same network, without the paid plan.
 - Real admin roles (nothing central can enforce them).
 
 
 ## 2. Architecture
  
-Each phone is fully self-contained and works offline. Two phones sync directly when they can reach each other on the same network.
- 
+Each phone is fully self-contained and works offline. Two phones sync directly when
+they can reach each other on the same network. The server is one more device to sync
+with, always on and without a screen.
+
 ```mermaid
 flowchart LR
   subgraph A["Phone A"]
-    UI["Flutter UI"] -->|"plain Dart calls"| Repo["Repository"]
-    Repo --> DB[("SQLite (drift)")]
-    Sync["SyncService"] --> DB
-    Sync --- Srv["HTTP server<br/>POST /sync/verify<br/>POST /sync"]
-    Sync --- Mdns["mDNS discovery (nsd)"]
+    UI["Flutter UI"] -->|"plain Dart calls"| Repo["Repositories"]
+    Repo --> DBA[("SQLite<br/>and drawings")]
+    Wifi["SyncService<br/>finds phones, answers them"]
+    SyncA["heladera_sync<br/>SyncClient asks<br/>SyncHost answers"]
+    Wifi --> SyncA --> DBA
   end
-  subgraph B["Phone B (same stack)"]
-    SrvB["HTTP server<br/>POST /sync/verify<br/>POST /sync"]
-    MdnsB["mDNS discovery"]
+  subgraph B["Phone B, the same"]
+    SyncB["heladera_sync"] --> DBB[("SQLite<br/>and drawings")]
   end
-  Sync <-->|"signed verify, then sync"| SrvB
-  Mdns -.->|"ip:port of peers"| MdnsB
+  subgraph S["Server"]
+    Http["HeladeraServer"] --> Reg["Registry<br/>who can come in"]
+    Http --> SyncS["heladera_sync<br/>SyncHost answers"]
+    SyncS --> DBS[("a folder per home:<br/>SQLite and drawings")]
+    Reg --> Central[("central.sqlite")]
+  end
+  SyncA <-->|"Wi-Fi, signed with the household secret"| SyncB
+  SyncA -.->|"internet, with the phone's key (step 3a)"| Http
 ```
- 
-A standalone copy of this diagram is in [`architecture.svg`](./architecture.svg).
- 
+
+There are three Dart projects in this repository:
+
+| Where | What it has | Needs Flutter |
+|---|---|---|
+| `lib/` | The app: screens, repositories, reminders, and finding phones on the network | Yes |
+| `packages/heladera_sync/` | What phones and the server must do the same way: tables, merge rules and messages | No |
+| `server/` | Who can come in, and a folder per home | No |
+
+What is in `heladera_sync`:
+
+| Piece | What it does |
+|---|---|
+| `HouseholdDatabase` | The tables and their migrations. `AppDatabase` is the phone's |
+| `SyncMergeEngine` | The merge rules ([§4](#4-merge-rules)) |
+| `SyncStore` | Reads what the other one doesn't know, checks and merges what arrives, and remembers how far each one got |
+| `SyncClient` | The half of a sync that asks |
+| `SyncHost` | The half that answers. It is all the server needs |
+| `SyncPeer` | How `SyncClient` reaches the other end: `WifiSyncPeer` (in the app) or `ServerSyncPeer` |
+| `SyncSignature` | How phones on the same network prove who they are |
+| `DrawingStore` | Drawings by the hash of their contents |
+
 Key points:
- 
-1. **UI → backend is not HTTP.** UI and logic live in the same process, so the "API" is a Dart repository class. The network-reachable endpoints are signed sync and image-transfer routes.
-2. **mDNS is discovery only.** It returns `ip:port` of peers in the household. The actual sync is a direct HTTP request to that address.
-3. **Sync triggers**: app comes to foreground, a peer appears via mDNS, and after a local write (debounced). iOS can't sync in the background, and that's fine.
+
+1. **UI → backend is not HTTP.** UI and logic live in the same process, so the "API" is a Dart repository class. It stays that way with the server: a change is saved on the phone first and synced later. The network-reachable endpoints are sync and image transfer.
+2. **The rules exist once.** If phones and the server merged differently, they would never agree, so neither has its own version.
+3. **mDNS is discovery only.** It returns `ip:port` of peers in the household. The actual sync is a direct HTTP request to that address.
+4. **Sync triggers**: app comes to foreground, a peer appears via mDNS, and after a local write (debounced). iOS can't sync in the background, and that's fine.
 
 ## 3. Data model
- 
+
+These tables are in `HouseholdDatabase`, on each phone and in each home of the server. What the server keeps besides them is in [Server](#16-server-in-progress).
+
 All ids are **UUIDs generated on the device** (no auto-increment ids, so offline devices never collide). Times are UTC epoch milliseconds.
  
 ```sql
@@ -197,14 +227,16 @@ CREATE TABLE product (
   deleted_at       INTEGER,                 -- soft delete
   seq              INTEGER NOT NULL,
   image_src        TEXT,                    -- drawings/<sha256>.svg (or .png), nullable
-  image_updated_at INTEGER                  -- when image_src was set; NULL = before v4
+  image_updated_at INTEGER,                 -- when image_src was set; NULL = before v4
+  last_writer_member_id TEXT NOT NULL DEFAULT '' -- breaks ties, see §4
 );
  
 -- Local only, never synced
 CREATE TABLE peer (
-  member_id    TEXT PRIMARY KEY,
+  member_id    TEXT PRIMARY KEY,            -- or the id of the server's copy
   pull_cursor  INTEGER NOT NULL DEFAULT 0,  -- highest of THEIR seq I have received
-  push_cursor  INTEGER NOT NULL DEFAULT 0   -- highest of MY seq I have sent them
+  push_cursor  INTEGER NOT NULL DEFAULT 0,  -- highest of MY seq I have sent them
+  address      TEXT                         -- where it was last time, only a hint
 );
  
 CREATE TABLE list (
@@ -220,12 +252,20 @@ CREATE TABLE list (
   last_writer_member_id TEXT NOT NULL DEFAULT ''
 );
 
+-- Local only, never synced: always empty on the server
 CREATE TABLE sticker_placement (
   product_id   TEXT PRIMARY KEY,            -- no foreign key: sync replaces product rows
   x            REAL NOT NULL,               -- center, in board units (board width = 400)
   y            REAL NOT NULL,
   scale        REAL NOT NULL,
   rotation     REAL NOT NULL                -- clockwise radians
+);
+
+CREATE TABLE reminder_schedule (             -- local only too, see §14
+  id        TEXT PRIMARY KEY,
+  weekdays  INTEGER NOT NULL,               -- a bit per day, from Monday
+  hour      INTEGER NOT NULL,
+  minute    INTEGER NOT NULL
 );
 
 CREATE TABLE local_state (
@@ -248,7 +288,9 @@ Product rows store only the relative path.
 ```mermaid
 erDiagram
   HOUSEHOLD ||--o{ MEMBER : has
-  HOUSEHOLD ||--o{ PRODUCT : has
+  HOUSEHOLD |o--o{ LIST : shares
+  LIST ||--o{ PRODUCT : has
+  PRODUCT ||--o| STICKER_PLACEMENT : "is placed at, on each phone"
   HOUSEHOLD {
     text id PK
     text name
@@ -257,24 +299,34 @@ erDiagram
     text id PK
     text household_id FK
     text name
-    int updated_at
-    int deleted_at
-    int seq
-    text image_src
+  }
+  LIST {
+    text id PK
+    text household_id FK "null if private"
+    text name
+    text color
+    int restocks
   }
   PRODUCT {
     text id PK
-    text household_id FK
+    text list_id FK
     text name
     int lasts_days
     int last_bought_at
     int last_emptied_at
-    int updated_at
-    int deleted_at
-    int seq
+    text image_src
+  }
+  STICKER_PLACEMENT {
+    text product_id PK
+    real x
+    real y
+    real scale
+    real rotation
   }
 ```
- 
+
+`member`, `list` and `product` also have `updated_at`, `deleted_at` and `seq`.
+
 ### Derived status (never stored)
  
 There is no `in_fridge` column. It's computed when displaying:
@@ -316,7 +368,24 @@ Consequences:
 
 
 ## 5. Sync protocol
- 
+
+A sync is always the same four questions: who are you, what do we each lack, here are
+the drawings, now save it. `SyncClient` asks them and `SyncHost` answers. Only the way
+to get there changes:
+
+| | Between phones | With the server |
+|---|---|---|
+| How it is found | mDNS, or a typed IP | A fixed address |
+| Who starts | Either one | Always the phone |
+| Who are you | `POST /sync/verify` with a nonce | `GET /sync` |
+| How a phone proves it | Signs everything with the household secret | Sends its own key |
+| How the other one proves it | Signs its answers with the same secret | HTTPS |
+| Private on the way | No | Yes, with the HTTPS that the hosting adds (step 5) |
+| `/sync/manifest`, `/sync/images/…`, `/sync` | The same | The same |
+
+The rest of this section is about phones on the same network. For the server, see
+[§16](#16-server-in-progress).
+
 ```mermaid
 sequenceDiagram
   participant A as Phone A
@@ -493,6 +562,7 @@ Rows received from a peer may be echoed back on the next sync. That's harmless, 
 - **Discovery**: advertise the mDNS service `_groceries._tcp` with TXT records containing a protocol version, `hash(household_id)`, and the stable member ID; never include the secret. Phones only attempt preflight with peers advertising their own household hash. Matching advertisements are not trusted until the preflight response is authenticated.
 - **Authentication**: every request is signed with HMAC-SHA256 using the secret. Reject if the timestamp is more than ±5 minutes off (replay protection).
 - **Known limitation**: v1 traffic is authenticated but **not encrypted**. Someone on your WiFi could read (not modify) list contents. Fine for groceries; if wanted later, add TLS with pinned certificates derived at pairing time.
+- **With the server**, each phone has its own key and the household secret is not sent, so whoever runs the server can't pass for a phone on your network. That changes in step 6: when a phone is removed, the server has to give the others a new secret. See [§16](#16-server-in-progress).
 - **Home WiFi (SSID)** is not used. Android requires location permission to read it, iOS requires entitlements, and SSIDs are not unique. The secret is what gates access, not the network name.
 
 ## 7. Repository API
@@ -541,6 +611,8 @@ Without a household the app works with private lists.
 | QR | `qr_flutter` (show), `mobile_scanner` (scan), `app_links` (open invite links) |
 | IDs | `uuid` |
 | HMAC | `crypto` |
+| Server: requests | `shelf` |
+| Server: SQLite | `sqflite_common_ffi`, with the same API as `sqflite` |
 | State management | `riverpod` (or whatever you prefer) |
  
 **Android**: mDNS via the `nsd` plugin needs `INTERNET` and `CHANGE_WIFI_MULTICAST_STATE`; QR scanning needs `CAMERA`. The `nsqhelh://household` scheme is registered as a browsable activity intent.
@@ -557,7 +629,7 @@ Without a household the app works with private lists.
  
 ## 9. Build order
  
-1. **Schema + repository** with drift. No UI, no network.
+1. **Schema + repository**. No UI, no network.
 2. **Merge logic**: `getChangesSince(cursor)` and `applyChanges(rows)`. Unit-test with two in-memory DBs, including these cases:
    - same product edited on both sides
    - buy on A, empty on B
@@ -570,12 +642,13 @@ Without a household the app works with private lists.
 6. **mDNS discovery** and sync on foreground / on peer found.
 7. **Polish**: peer status indicator, manual-IP fallback, error handling.
 8. **iOS**: permissions, test on a real iPhone.
+9. **Server**: its steps are in [§16](#16-server-in-progress).
 
 ## 10. Open questions
  
 - Should `lasts_days` have sensible defaults or suggestions per product name? at the bare minimum, the interface should suggest 3 days, 5 days, a week, or an input to type in days.
 - Do we want a "last synced with X" indicator in the UI? (Probably yes: otherwise sync failures are invisible.)
-- What happens if someone leaves the household? With a shared secret, the only real answer is rotating it and re-pairing everyone. Probably fine to ignore in v1.
+- What happens if someone leaves the household? With a shared secret, the only real answer is rotating it and re-pairing everyone. Probably fine to ignore in v1. With the server each phone has its own key, so one can be removed alone; the app will do it in step 6.
 
 ## 11. Future versions
 
@@ -827,6 +900,47 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
 - Private lists don't leave the phone here either, but whoever runs the server can read
   the shared ones: it has to, in order to merge them.
 - The log has no names, products, keys or drawings.
+
+### What it keeps
+
+- **In each home's folder**, named after the hash of its id: the same database as a
+  phone, the drawings, and `copy-id`, the random name of this copy.
+- **In `central.sqlite`**, who can come in:
+  - **Homes:** their id and when they were created.
+  - **Phones:** which home and member each one is, the fingerprint of its key, and when
+    it was added, last seen (to the hour) and removed.
+  - **Invites:** the fingerprint of the code, which home and who made it, when it
+    expires, and when and with which key it was used.
+
+### Limits
+
+- Per home: 20 phones, 20 invites at once, 5,000 products and 200 MB. A full home can
+  still change and delete what it has.
+- Creating a home needs a setup code that only we know, until there are accounts.
+- 20 wrong codes from the same address stop it from trying more for 10 minutes. Old keys
+  don't count: a removed phone would block the others on its network.
+- A message can have up to 1 MB and a drawing up to 10 MB, as between phones. A home with
+  some thousands of products doesn't fit in one message yet (step 3a).
+
+### Steps
+
+| Step | What | State |
+|---|---|---|
+| 1 | Shared code in `heladera_sync` | Done |
+| 2a | One exchange for both paths | Done |
+| 2b | Server: homes, invites and keys | Done |
+| 2c | Server: syncing | Done |
+| 3a | The app syncs with the server, and sends big homes in parts | Next |
+| 3b | Connecting the home from its screen | |
+| 4 | The server tells open phones that something changed | |
+| 5 | Online, for our home | |
+| 6 | Accounts, and removing a phone | |
+| 7 | Payments | |
+
+**Known problem, for step 3a:** a phone that leaves a household and comes back remembers
+how far it had synced, but no longer has those products, so it doesn't ask for them.
+Between phones the other one sends them anyway. The server never starts, so they would
+be missing.
 
 ### Joining
 
