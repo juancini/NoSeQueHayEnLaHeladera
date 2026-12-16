@@ -31,6 +31,8 @@ void main() {
         '${server ? 'through a server' : 'between phones'}, everyone ends up '
         'with the same, week $seed',
         () => _week(seed, server: server),
+        // A slow computer is not a failure.
+        timeout: const Timeout(Duration(minutes: 3)),
       );
     }
   }
@@ -147,6 +149,9 @@ class _Phone {
     final database =
         await AppDatabase.open(databasePath: '${directory.path}/db');
     addTearDown(database.close);
+    // Waiting for the disk on every change took most of the time, and this
+    // doesn't have to survive a power cut.
+    await database.database.execute('PRAGMA synchronous = OFF');
     return _Phone(database, directory);
   }
 

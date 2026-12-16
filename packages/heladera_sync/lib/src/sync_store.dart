@@ -209,12 +209,22 @@ class SyncStore {
     );
   }
 
+  /// What another device doesn't know yet: the shared rows written here after
+  /// [sequence], oldest first.
+  ///
+  /// Every row saved here gets the next number of a counter, its `seq`. So "what
+  /// is new since 40?" means "the rows with a `seq` over 40".
+  ///
+  /// With [maxRows] it returns only the first part, and says if there is more.
   Future<ChangesPart> _changesAfter(
     Transaction transaction,
     int sequence,
     int? maxRows,
   ) async {
+    // The last number given so far. Whoever gets everything is up to here.
     final current = await _currentSequence(transaction);
+
+    // Without a household nothing is shared, so there is nothing to tell.
     final householdId = await _householdId(transaction);
     if (householdId == null) {
       return (
@@ -223,13 +233,18 @@ class SyncStore {
         more: false,
       );
     }
+
     // Everything starts from the lists of the household, so private lists and
-    // their products can't get here.
+    // their products can't get here. There are few lists, so no limit.
     final lists = await transaction.query(
       'list',
       where: 'household_id = ? AND seq > ?',
       whereArgs: [householdId, sequence],
     );
+    // Only products of those lists. Deleted ones are included: their row says
+    // when they were deleted, and the others have to hear about it.
+    //
+    // Asking for one row more than needed tells if something is left.
     final products = await transaction.query(
       'product',
       where: '$_isShared AND seq > ?',
@@ -237,6 +252,7 @@ class SyncStore {
       orderBy: 'seq ASC',
       limit: maxRows == null ? null : maxRows + 1,
     );
+    // The people of the household, in the same way.
     final members = await transaction.query(
       'member',
       where: 'household_id = ? AND seq > ?',
@@ -244,24 +260,34 @@ class SyncStore {
       orderBy: 'seq ASC',
       limit: maxRows == null ? null : maxRows + 1,
     );
+
+    // All together, each with the name of its table, in the order they were
+    // written.
     final rows = [
       for (final row in lists) ('list', row),
       for (final row in products) ('product', row),
       for (final row in members) ('member', row),
     ]..sort((a, b) => (a.$2['seq']! as int).compareTo(b.$2['seq']! as int));
+
+    // If they don't fit in this part, cut after the last one that does. The next
+    // part starts from its number. If they all fit, this reaches the end.
     final more = maxRows != null && rows.length > maxRows;
     final cursor = more ? rows[maxRows - 1].$2['seq']! as int : current;
+
     return (
       cursor: cursor,
       changes: [
         for (final (table, row) in rows)
-          // A product is refused when its list hasn't arrived, and a list can
-          // have changed after its products. So lists never wait.
+          // Rows after the cut wait for the next part, except lists. A product
+          // is refused when its list hasn't arrived, and a list can have changed
+          // after its products. A list sent twice does no harm.
           if (table == 'list' || (row['seq']! as int) <= cursor)
             {
               'table': table,
               'row': {...row}
+                // The number only means something on this device.
                 ..remove('seq')
+                // Products don't use this column any more: their list says it.
                 ..removeWhere(
                   (column, _) => table == 'product' && column == 'household_id',
                 ),
