@@ -12,13 +12,28 @@ import 'package:no_se_que_hay_en_la_heladera/features/household/data/repositorie
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_data_store.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+/// Lets a test do something right after looking for drawings, once.
+class _Drawings extends DrawingImageStorage {
+  _Drawings({required super.documentsDirectory});
+
+  Future<void> Function()? afterChecking;
+
+  @override
+  Future<Set<String>> availableHashes(Iterable<String> imageSources) async {
+    final hashes = await super.availableHashes(imageSources);
+    final next = afterChecking;
+    afterChecking = null;
+    await next?.call();
+    return hashes;
+  }
+}
+
 class _Phone {
   _Phone(this.database, Directory directory)
-      : drawings =
-            DrawingImageStorage(documentsDirectory: () async => directory);
+      : drawings = _Drawings(documentsDirectory: () async => directory);
 
   final AppDatabase database;
-  final DrawingImageStorage drawings;
+  final _Drawings drawings;
   late final households = SqliteHouseholdRepository(database);
   late final groceries =
       SqliteGroceryRepository(database, imageStorage: drawings);
@@ -52,6 +67,7 @@ class _Link implements SyncPeer {
   final _Phone to;
   final List<String> drawingsSent = [];
   final List<String> drawingsReceived = [];
+  Future<void> Function()? beforeFetching;
   Future<void> Function()? beforeExchange;
   void Function()? duringExchange;
   bool losesTheAnswer = false;
@@ -75,6 +91,7 @@ class _Link implements SyncPeer {
   @override
   Future<Uint8List> getImage(String hash) async {
     drawingsReceived.add(hash);
+    await beforeFetching?.call();
     return (await to.host.imageFor(await from.id, hash))!;
   }
 
@@ -161,6 +178,87 @@ void main() {
     await ana.syncWith(_Link(from: ana, to: beto));
     expect(await beto.products, {'Leche entera': milk});
     expect(await ana.products, {'Leche entera': milk});
+  });
+
+  test('coming back to a household brings its products again', () async {
+    final milk = _drawing('leche');
+    await ana.add('Leche', drawing: milk);
+    final bread = await ana.add('Pan');
+    // Beto only answers, like the server, so nobody sends them unasked.
+    Future<void> sync() => ana.syncWith(_Link(from: ana, to: beto));
+    for (var i = 0; i < 3; i++) {
+      await sync();
+    }
+
+    final invite = await ana.households.inviteQrPayload();
+    await ana.households.createHousehold('Otra', 'Ana');
+    await beto.groceries.deleteProduct(bread);
+    await ana.households.joinFromQr(invite, 'Ana');
+    expect(await ana.products, isEmpty);
+    await sync();
+    expect(await ana.products, {'Leche': milk});
+
+    // What Ana took with her is not the same bread.
+    await sync();
+    expect(await beto.products, {'Leche': milk});
+  });
+
+  test('a drawing deleted in the middle of a sync only means trying again',
+      () async {
+    final shared = _drawing('compartido');
+    Future<void> interrupted(_Link link) => expectLater(
+          ana.syncWith(link),
+          throwsA(isA<SyncInterruptedException>()),
+        );
+
+    // Ana is about to fetch it.
+    final milk = await beto.add('Leche', drawing: shared);
+    final fetching = _Link(from: ana, to: beto)
+      ..beforeFetching = () => beto.groceries.deleteProduct(milk);
+    await interrupted(fetching);
+    await ana.syncWith(_Link(from: ana, to: beto));
+    expect(await ana.products, isEmpty);
+
+    // Ana has the same one, so it doesn't travel, and Beto deletes his.
+    final bread = await beto.add('Pan', drawing: shared);
+    await ana.add('Yerba', drawing: shared);
+    await interrupted(
+      _Link(from: ana, to: beto)
+        ..beforeExchange = () => beto.groceries.deleteProduct(bread),
+    );
+    expect(await beto.products, isEmpty);
+    await ana.syncWith(_Link(from: ana, to: beto));
+    expect(await beto.products, {'Yerba': shared});
+  });
+
+  test('a drawing is not deleted while another phone is counting on it',
+      () async {
+    final shared = _drawing('compartido');
+    final caro = await open('caro');
+    await caro.households
+        .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
+    final old = await ana.add('Vieja', drawing: shared);
+    await ana.syncWith(_Link(from: ana, to: beto));
+
+    // Beto has just checked that Caro's drawing is there when Ana, who deleted
+    // the only product with it, starts saving too.
+    await ana.groceries.deleteProduct(old);
+    await caro.add('Nueva', drawing: shared);
+    late final Future<void> deleting;
+    await caro.syncWith(
+      _Link(from: caro, to: beto)
+        ..beforeExchange = () async {
+          beto.drawings.afterChecking = () async {
+            deleting = ana.syncWith(_Link(from: ana, to: beto));
+            await Future.any([
+              deleting,
+              Future<void>.delayed(const Duration(milliseconds: 300)),
+            ]);
+          };
+        },
+    );
+    await deleting;
+    expect(await beto.products, {'Nueva': shared});
   });
 
   test('syncing again fixes an answer that got lost', () async {

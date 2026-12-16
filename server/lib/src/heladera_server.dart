@@ -169,6 +169,8 @@ class HeladeraServer {
         default:
           throw const Refusal(404, 'not_found');
       }
+    } on SyncInterruptedException {
+      throw const Refusal(503, 'try_again');
     } on FormatException {
       // The app can't do anything about the details.
       throw const Refusal(400, 'sync');

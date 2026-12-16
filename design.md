@@ -937,10 +937,19 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
 | 6 | Accounts, and removing a phone | |
 | 7 | Payments | |
 
-**Known problem, for step 3a:** a phone that leaves a household and comes back remembers
-how far it had synced, but no longer has those products, so it doesn't ask for them.
-Between phones the other one sends them anyway. The server never starts, so they would
-be missing.
+### When a sync gets interrupted
+
+- **Changing household forgets how far each sync got.** The lists it was about are gone
+  from the phone, so coming back starts from zero, once. Deleted products arrive marked
+  as deleted, so they don't show up again.
+- **Exchanges go one at a time** in each home, and check first that every drawing they
+  mention is still there. Two products can share a drawing, and deleting one must not
+  take it from the other.
+- **If something changed halfway, nothing is saved** and the answer is "try again" (503).
+  Starting the sync again works.
+
+`sync_simulation_test.dart` plays people using the app at random, with connections that
+drop and someone who leaves and comes back, and checks that everyone ends up the same.
 
 ### Joining
 

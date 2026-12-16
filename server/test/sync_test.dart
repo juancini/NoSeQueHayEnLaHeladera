@@ -488,6 +488,31 @@ void main() {
     await ana.sync();
   });
 
+  test('a drawing deleted while fetching it only means trying again', () async {
+    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
+    await ana.sync();
+    final slow = ServerSyncPeer(
+      key: beto.key,
+      send: (method, path, {required headers, required body}) async {
+        if (method == 'GET' && path.startsWith('/sync/images/')) {
+          await ana.save('milk', 'Leche', at: 20, deletedAt: 20);
+          await ana.sync();
+        }
+        return send(method, path, headers: headers, body: body);
+      },
+    );
+    await expectLater(
+      beto.sync(through: slow),
+      throwsA(
+        isA<ServerRefusal>()
+            .having((refusal) => refusal.reason, 'reason', 'try_again')
+            .having((refusal) => refusal.isTemporary, 'isTemporary', isTrue),
+      ),
+    );
+    await beto.sync();
+    expect(await beto.products, isEmpty);
+  });
+
   test('a full home can change and delete, but not add', () async {
     await ana.sync();
     Map<String, Object?> product(String id, {int? deletedAt}) => {

@@ -1,0 +1,564 @@
+diff --git a/design.md b/design.md
+index 6324725..6640784 100644
+--- a/design.md
++++ b/design.md
+@@ -937,10 +937,19 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
+ | 6 | Accounts, and removing a phone | |
+ | 7 | Payments | |
+ 
+-**Known problem, for step 3a:** a phone that leaves a household and comes back remembers
+-how far it had synced, but no longer has those products, so it doesn't ask for them.
+-Between phones the other one sends them anyway. The server never starts, so they would
+-be missing.
++### When a sync gets interrupted
++
++- **Changing household forgets how far each sync got.** The lists it was about are gone
++  from the phone, so coming back starts from zero, once. Deleted products arrive marked
++  as deleted, so they don't show up again.
++- **Exchanges go one at a time** in each home, and check first that every drawing they
++  mention is still there. Two products can share a drawing, and deleting one must not
++  take it from the other.
++- **If something changed halfway, nothing is saved** and the answer is "try again" (503).
++  Starting the sync again works.
++
++`sync_simulation_test.dart` plays people using the app at random, with connections that
++drop and someone who leaves and comes back, and checks that everyone ends up the same.
+ 
+ ### Joining
+ 
+diff --git a/lib/features/household/data/repositories/sqlite_household_repository.dart b/lib/features/household/data/repositories/sqlite_household_repository.dart
+index a65d92a..10f74b5 100644
+--- a/lib/features/household/data/repositories/sqlite_household_repository.dart
++++ b/lib/features/household/data/repositories/sqlite_household_repository.dart
+@@ -72,6 +72,9 @@ class SqliteHouseholdRepository implements HouseholdRepository {
+     final memberId = _uuid.v4();
+     await _appDatabase.database.transaction((transaction) async {
+       await _keepListsAsPrivate(transaction);
++      // How far each sync got was about lists that are no longer here. Coming
++      // back to this household has to start from zero.
++      await transaction.delete('peer');
+       await transaction.delete('member');
+       await transaction.delete('household');
+       await transaction.insert(
+diff --git a/packages/heladera_sync/lib/src/drawing_store.dart b/packages/heladera_sync/lib/src/drawing_store.dart
+index 124ac49..3dc03fa 100644
+--- a/packages/heladera_sync/lib/src/drawing_store.dart
++++ b/packages/heladera_sync/lib/src/drawing_store.dart
+@@ -107,7 +107,11 @@ class DrawingStore {
+     if (hashFromSource(imageSrc) == null) return;
+     final file = await _fileFor(imageSrc!);
+     _checked.remove(file.path);
+-    if (await file.exists()) await file.delete();
++    try {
++      await file.delete();
++    } on PathNotFoundException {
++      // Someone else deleted it at the same time.
++    }
+   }
+ 
+   String _fileName(String hash, Uint8List bytes) =>
+diff --git a/packages/heladera_sync/lib/src/sync_host.dart b/packages/heladera_sync/lib/src/sync_host.dart
+index a0c347e..16de39b 100644
+--- a/packages/heladera_sync/lib/src/sync_host.dart
++++ b/packages/heladera_sync/lib/src/sync_host.dart
+@@ -27,6 +27,9 @@ class SyncHost {
+   final Map<String, _Snapshot> _snapshots = {};
+   int _generation = 0;
+ 
++  /// The last exchange that started. They go one at a time.
++  Future<void> _lastExchange = Future.value();
++
+   static const _snapshotLife = Duration(minutes: 5);
+ 
+   /// Forgets what was being negotiated and interrupts what was being exchanged.
+@@ -100,17 +103,37 @@ class SyncHost {
+     await _images.storeDownloaded(hash, bytes);
+   }
+ 
+-  /// Null when it isn't here or [memberId] has no reason to ask for it.
+-  Future<Uint8List?> imageFor(String memberId, String hash) async =>
+-      _isNegotiated(memberId, hash, (snapshot) => snapshot.uploadToClient)
+-          ? _images.readHash(hash)
+-          : null;
++  /// Null when [memberId] has no reason to ask for it.
++  Future<Uint8List?> imageFor(String memberId, String hash) async {
++    if (!_isNegotiated(memberId, hash, (snapshot) => snapshot.uploadToClient)) {
++      return null;
++    }
++    // Another device may have deleted its product since the negotiation.
++    return await _images.readHash(hash) ??
++        (throw const SyncInterruptedException());
++  }
+ 
++  /// Saves what was negotiated.
++  ///
++  /// One at a time, so that an exchange that deletes a drawing can't do it when
++  /// another one has just checked that it is here.
+   Future<Map<String, Object?>> exchange(
+     String memberId,
+     Map<String, Object?> request,
+-  ) async {
++  ) {
+     final generation = _generation;
++    final exchange =
++        _lastExchange.then((_) => _exchange(memberId, request, generation));
++    _lastExchange = exchange.then((_) {}, onError: (_) {});
++    return exchange;
++  }
++
++  Future<Map<String, Object?>> _exchange(
++    String memberId,
++    Map<String, Object?> request,
++    int generation,
++  ) async {
++    if (generation != _generation) throw const SyncInterruptedException();
+     final snapshotId = request['snapshot_id'];
+     if (snapshotId is! String) {
+       throw const FormatException('An image manifest is required before sync');
+@@ -125,10 +148,17 @@ class SyncHost {
+     if (jsonEncode(rows) != jsonEncode(snapshot.request)) {
+       throw const FormatException('Sync rows differ from image manifest');
+     }
+-    for (final hash in snapshot.uploadToServer) {
+-      if (await _images.readHash(hash) == null) {
+-        throw const FormatException('A negotiated image is missing');
+-      }
++    // Also the ones that were here and didn't have to travel.
++    final sources = {
++      for (final change in snapshot.request['changes']! as List)
++        if ((change as Map)['table'] == 'product')
++          if ((change['row'] as Map)['image_src'] case final String source)
++            source,
++    };
++    final here = await _images.availableHashes(sources);
++    if (!sources
++        .every((source) => here.contains(_images.hashFromSource(source)))) {
++      throw const SyncInterruptedException();
+     }
+     if (generation != _generation) throw const SyncInterruptedException();
+     final response = await _store.exchange(
+@@ -165,7 +195,8 @@ class SyncHost {
+   }
+ }
+ 
+-/// This device stopped syncing in the middle of a sync. It can be tried again.
++/// Something changed on this device in the middle of a sync. Nothing was saved,
++/// and starting the sync again works.
+ class SyncInterruptedException implements Exception {
+   const SyncInterruptedException();
+ }
+diff --git a/server/lib/src/heladera_server.dart b/server/lib/src/heladera_server.dart
+index 76025e8..c8a0f0c 100644
+--- a/server/lib/src/heladera_server.dart
++++ b/server/lib/src/heladera_server.dart
+@@ -169,6 +169,8 @@ class HeladeraServer {
+         default:
+           throw const Refusal(404, 'not_found');
+       }
++    } on SyncInterruptedException {
++      throw const Refusal(503, 'try_again');
+     } on FormatException {
+       // The app can't do anything about the details.
+       throw const Refusal(400, 'sync');
+diff --git a/server/test/sync_test.dart b/server/test/sync_test.dart
+index b542c85..71fde93 100644
+--- a/server/test/sync_test.dart
++++ b/server/test/sync_test.dart
+@@ -488,6 +488,31 @@ void main() {
+     await ana.sync();
+   });
+ 
++  test('a drawing deleted while fetching it only means trying again', () async {
++    await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
++    await ana.sync();
++    final slow = ServerSyncPeer(
++      key: beto.key,
++      send: (method, path, {required headers, required body}) async {
++        if (method == 'GET' && path.startsWith('/sync/images/')) {
++          await ana.save('milk', 'Leche', at: 20, deletedAt: 20);
++          await ana.sync();
++        }
++        return send(method, path, headers: headers, body: body);
++      },
++    );
++    await expectLater(
++      beto.sync(through: slow),
++      throwsA(
++        isA<ServerRefusal>()
++            .having((refusal) => refusal.reason, 'reason', 'try_again')
++            .having((refusal) => refusal.isTemporary, 'isTemporary', isTrue),
++      ),
++    );
++    await beto.sync();
++    expect(await beto.products, isEmpty);
++  });
++
+   test('a full home can change and delete, but not add', () async {
+     await ana.sync();
+     Map<String, Object?> product(String id, {int? deletedAt}) => {
+diff --git a/test/drawing_image_storage_test.dart b/test/drawing_image_storage_test.dart
+index c6edc98..022baf6 100644
+--- a/test/drawing_image_storage_test.dart
++++ b/test/drawing_image_storage_test.dart
+@@ -72,6 +72,12 @@ void main() {
+     expect(await reopened.read(imageSrc), bytes);
+   });
+ 
++  test('deleting a drawing twice at once is fine', () async {
++    final imageSrc = await storage.save(Uint8List.fromList([1, 2, 3]));
++    await Future.wait([storage.delete(imageSrc), storage.delete(imageSrc)]);
++    expect(await storage.read(imageSrc), isNull);
++  });
++
+   test('rejects a mismatched hash and keeps valid re-uploads idempotent', () async {
+     final bytes = Uint8List.fromList([1, 2, 3, 4]);
+     final imageSrc = await storage.save(bytes);
+diff --git a/test/sync_exchange_test.dart b/test/sync_exchange_test.dart
+index 4d841c3..2aad061 100644
+--- a/test/sync_exchange_test.dart
++++ b/test/sync_exchange_test.dart
+@@ -12,13 +12,28 @@ import 'package:no_se_que_hay_en_la_heladera/features/household/data/repositorie
+ import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_data_store.dart';
+ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+ 
++/// Lets a test do something right after looking for drawings, once.
++class _Drawings extends DrawingImageStorage {
++  _Drawings({required super.documentsDirectory});
++
++  Future<void> Function()? afterChecking;
++
++  @override
++  Future<Set<String>> availableHashes(Iterable<String> imageSources) async {
++    final hashes = await super.availableHashes(imageSources);
++    final next = afterChecking;
++    afterChecking = null;
++    await next?.call();
++    return hashes;
++  }
++}
++
+ class _Phone {
+   _Phone(this.database, Directory directory)
+-      : drawings =
+-            DrawingImageStorage(documentsDirectory: () async => directory);
++      : drawings = _Drawings(documentsDirectory: () async => directory);
+ 
+   final AppDatabase database;
+-  final DrawingImageStorage drawings;
++  final _Drawings drawings;
+   late final households = SqliteHouseholdRepository(database);
+   late final groceries =
+       SqliteGroceryRepository(database, imageStorage: drawings);
+@@ -52,6 +67,7 @@ class _Link implements SyncPeer {
+   final _Phone to;
+   final List<String> drawingsSent = [];
+   final List<String> drawingsReceived = [];
++  Future<void> Function()? beforeFetching;
+   Future<void> Function()? beforeExchange;
+   void Function()? duringExchange;
+   bool losesTheAnswer = false;
+@@ -75,6 +91,7 @@ class _Link implements SyncPeer {
+   @override
+   Future<Uint8List> getImage(String hash) async {
+     drawingsReceived.add(hash);
++    await beforeFetching?.call();
+     return (await to.host.imageFor(await from.id, hash))!;
+   }
+ 
+@@ -163,6 +180,87 @@ void main() {
+     expect(await ana.products, {'Leche entera': milk});
+   });
+ 
++  test('coming back to a household brings its products again', () async {
++    final milk = _drawing('leche');
++    await ana.add('Leche', drawing: milk);
++    final bread = await ana.add('Pan');
++    // Beto only answers, like the server, so nobody sends them unasked.
++    Future<void> sync() => ana.syncWith(_Link(from: ana, to: beto));
++    for (var i = 0; i < 3; i++) {
++      await sync();
++    }
++
++    final invite = await ana.households.inviteQrPayload();
++    await ana.households.createHousehold('Otra', 'Ana');
++    await beto.groceries.deleteProduct(bread);
++    await ana.households.joinFromQr(invite, 'Ana');
++    expect(await ana.products, isEmpty);
++    await sync();
++    expect(await ana.products, {'Leche': milk});
++
++    // What Ana took with her is not the same bread.
++    await sync();
++    expect(await beto.products, {'Leche': milk});
++  });
++
++  test('a drawing deleted in the middle of a sync only means trying again',
++      () async {
++    final shared = _drawing('compartido');
++    Future<void> interrupted(_Link link) => expectLater(
++          ana.syncWith(link),
++          throwsA(isA<SyncInterruptedException>()),
++        );
++
++    // Ana is about to fetch it.
++    final milk = await beto.add('Leche', drawing: shared);
++    final fetching = _Link(from: ana, to: beto)
++      ..beforeFetching = () => beto.groceries.deleteProduct(milk);
++    await interrupted(fetching);
++    await ana.syncWith(_Link(from: ana, to: beto));
++    expect(await ana.products, isEmpty);
++
++    // Ana has the same one, so it doesn't travel, and Beto deletes his.
++    final bread = await beto.add('Pan', drawing: shared);
++    await ana.add('Yerba', drawing: shared);
++    await interrupted(
++      _Link(from: ana, to: beto)
++        ..beforeExchange = () => beto.groceries.deleteProduct(bread),
++    );
++    expect(await beto.products, isEmpty);
++    await ana.syncWith(_Link(from: ana, to: beto));
++    expect(await beto.products, {'Yerba': shared});
++  });
++
++  test('a drawing is not deleted while another phone is counting on it',
++      () async {
++    final shared = _drawing('compartido');
++    final caro = await open('caro');
++    await caro.households
++        .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
++    final old = await ana.add('Vieja', drawing: shared);
++    await ana.syncWith(_Link(from: ana, to: beto));
++
++    // Beto has just checked that Caro's drawing is there when Ana, who deleted
++    // the only product with it, starts saving too.
++    await ana.groceries.deleteProduct(old);
++    await caro.add('Nueva', drawing: shared);
++    late final Future<void> deleting;
++    await caro.syncWith(
++      _Link(from: caro, to: beto)
++        ..beforeExchange = () async {
++          beto.drawings.afterChecking = () async {
++            deleting = ana.syncWith(_Link(from: ana, to: beto));
++            await Future.any([
++              deleting,
++              Future<void>.delayed(const Duration(milliseconds: 300)),
++            ]);
++          };
++        },
++    );
++    await deleting;
++    expect(await beto.products, {'Nueva': shared});
++  });
++
+   test('syncing again fixes an answer that got lost', () async {
+     await ana.add('Leche', drawing: _drawing('leche'));
+     await beto.add('Pan');
+diff --git a/test/sync_simulation_test.dart b/test/sync_simulation_test.dart
+new file mode 100644
+index 0000000..da288be
+--- /dev/null
++++ b/test/sync_simulation_test.dart
+@@ -0,0 +1,203 @@
++import 'dart:convert';
++import 'dart:io';
++import 'dart:math';
++import 'dart:typed_data';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:heladera_sync/heladera_sync.dart';
++import 'package:no_se_que_hay_en_la_heladera/core/database/app_database.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/drawing_image_storage.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/repositories/sqlite_grocery_repository.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/data/repositories/sqlite_household_repository.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_data_store.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++
++/// People using the app at random for a while, with connections that drop.
++///
++/// They only sync through one device that answers and never asks, like the
++/// server. In the end everyone has to see the same, with nothing missing.
++void main() {
++  setUpAll(() {
++    sqfliteFfiInit();
++    databaseFactory = databaseFactoryFfi;
++  });
++
++  for (var seed = 0; seed < 6; seed++) {
++    test('everyone ends up with the same, week $seed', () => _week(seed));
++  }
++}
++
++Future<void> _week(int seed) async {
++  final random = Random(seed);
++  final root = await Directory.systemTemp.createTemp('simulation-');
++  addTearDown(() => root.delete(recursive: true));
++  final hub = await _Phone.open(root, 'hub');
++  final people = [
++    for (final name in ['Ana', 'Beto', 'Caro']) await _Phone.open(root, name),
++  ];
++  await hub.households.createHousehold('Casa', 'Hub');
++  final invite = await hub.households.inviteQrPayload();
++  for (final person in people) {
++    await person.households.joinFromQr(invite, 'x');
++  }
++
++  final added = <String>{};
++  final deleted = <String>{};
++  final away = <_Phone>{};
++  Future<void> sync(_Phone person, {double drops = 0}) async {
++    try {
++      await SyncClient(person.store, person.drawings).syncWith(
++        _Connection(person, hub, random, drops),
++        isCurrent: () => true,
++      );
++    } on SocketException {
++      // It will sync some other time.
++    } on SyncInterruptedException {
++      // The same.
++    }
++  }
++
++  for (var step = 0; step < 60; step++) {
++    final person = people[random.nextInt(people.length)];
++    if (away.contains(person)) {
++      if (random.nextInt(3) > 0) continue;
++      await person.households.joinFromQr(invite, 'x');
++      away.remove(person);
++    }
++    final products = await person.products;
++    final some = products.isEmpty
++        ? null
++        : products.keys.elementAt(random.nextInt(products.length));
++    switch (random.nextInt(10)) {
++      case 0 || 1 || 2:
++        // Few drawings, so that many products share them.
++        final drawing = utf8.encode('<svg>${random.nextInt(5)}</svg>');
++        added.add(
++          (await person.groceries.addProduct(
++            person.list,
++            'Producto $step',
++            5,
++            stickerSvg: random.nextBool() ? drawing : null,
++          ))
++              .id,
++        );
++      case 3 when some != null:
++        await person.groceries.updateProduct(some, name: 'Cambiado $step');
++      case 4 when some != null:
++        await person.groceries.markBought(some);
++      case 5 when some != null:
++        await person.groceries.deleteProduct(some);
++        deleted.add(some);
++      case 6 when away.isEmpty:
++        // What wasn't synced leaves with them.
++        await sync(person);
++        await sync(person);
++        await person.households.createHousehold('Otra', 'x');
++        away.add(person);
++      default:
++        await Future.wait([
++          for (final other in people)
++            if (!away.contains(other)) sync(other, drops: 0.08),
++        ]);
++    }
++  }
++  for (final person in away) {
++    await person.households.joinFromQr(invite, 'x');
++  }
++  for (var i = 0; i < 3; i++) {
++    for (final person in people) {
++      await sync(person);
++    }
++  }
++
++  final seen = await people.first.products;
++  // A deleted one may be back, if someone changed it later.
++  expect(seen.keys, containsAll(added.difference(deleted)));
++  for (final other in people.skip(1)) {
++    expect(await other.products, seen);
++  }
++}
++
++class _Phone {
++  _Phone(this.database, Directory directory)
++      : drawings =
++            DrawingImageStorage(documentsDirectory: () async => directory);
++
++  static Future<_Phone> open(Directory root, String name) async {
++    final directory = await Directory('${root.path}/$name').create();
++    final database =
++        await AppDatabase.open(databasePath: '${directory.path}/db');
++    addTearDown(database.close);
++    return _Phone(database, directory);
++  }
++
++  final AppDatabase database;
++  final DrawingImageStorage drawings;
++  late final households = SqliteHouseholdRepository(database);
++  late final groceries =
++      SqliteGroceryRepository(database, imageStorage: drawings);
++  late final store = SyncDataStore(database, imageStorage: drawings);
++  late final host = SyncHost(store, drawings);
++
++  /// The first list of the household, where everything happens.
++  late String list;
++
++  /// What each product says, and whether its drawing can be shown.
++  Future<Map<String, Object?>> get products async {
++    list = firstListIdOf((await households.current())!.id);
++    return {
++      for (final product in await groceries.watchProducts(list).first)
++        product.id: (
++          product.name,
++          product.lastBoughtAt,
++          product.imageSrc,
++          product.imageSrc == null ||
++              await drawings.read(product.imageSrc) != null,
++        ),
++    };
++  }
++}
++
++/// Takes a while, and sometimes drops before or after the other end answers.
++class _Connection implements SyncPeer {
++  _Connection(this._from, this._to, this._random, this._drops);
++
++  final _Phone _from;
++  final _Phone _to;
++  final Random _random;
++  final double _drops;
++
++  Future<T> _travel<T>(Future<T> Function(String memberId) request) async {
++    for (var i = _random.nextInt(4); i > 0; i--) {
++      await Future<void>.delayed(Duration.zero);
++    }
++    if (_random.nextDouble() < _drops) throw const SocketException('before');
++    final answer =
++        await request((await _from.database.readLocalState('member_id'))!);
++    if (_random.nextDouble() < _drops) throw const SocketException('after');
++    return answer;
++  }
++
++  Map<String, Object?> _copy(Map<String, Object?> data) =>
++      jsonDecode(jsonEncode(data)) as Map<String, Object?>;
++
++  @override
++  Future<String> identify() => _travel((_) async => 'hub');
++
++  @override
++  Future<Map<String, Object?>> negotiate(Map<String, Object?> request) =>
++      _travel(
++          (id) async => _copy(await _to.host.negotiate(id, _copy(request))));
++
++  @override
++  Future<Map<String, Object?>> exchange(Map<String, Object?> request) =>
++      _travel((id) async => _copy(await _to.host.exchange(id, _copy(request))));
++
++  @override
++  Future<void> sendImage(String hash, Uint8List bytes) =>
++      _travel((id) => _to.host.receiveImage(id, hash, bytes));
++
++  @override
++  Future<Uint8List> getImage(String hash) =>
++      _travel((id) async => (await _to.host.imageFor(id, hash))!);
++}

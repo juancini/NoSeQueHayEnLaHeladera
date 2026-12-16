@@ -72,6 +72,12 @@ void main() {
     expect(await reopened.read(imageSrc), bytes);
   });
 
+  test('deleting a drawing twice at once is fine', () async {
+    final imageSrc = await storage.save(Uint8List.fromList([1, 2, 3]));
+    await Future.wait([storage.delete(imageSrc), storage.delete(imageSrc)]);
+    expect(await storage.read(imageSrc), isNull);
+  });
+
   test('rejects a mismatched hash and keeps valid re-uploads idempotent', () async {
     final bytes = Uint8List.fromList([1, 2, 3, 4]);
     final imageSrc = await storage.save(bytes);

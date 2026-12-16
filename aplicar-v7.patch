@@ -1,0 +1,1211 @@
+diff --git a/design.md b/design.md
+index 6640784..5ef48dd 100644
+--- a/design.md
++++ b/design.md
+@@ -547,7 +547,26 @@ With more than two people, changes relay: A → B, then B → C. A relayed row s
+    assigning each changed row a new local `seq`.
+ 7. In one transaction, update peer cursors to the snapshot positions. The
+    server side does the symmetric steps when it receives a sync request.
+-Rows received from a peer may be echoed back on the next sync. That's harmless, since merging is idempotent. Optimize later if it matters.
++
++### Keeping it small
++
++What a sync sends depends on what changed, not on how much there is. Without news it
++takes less than 1 KB.
++
++- **`image_hashes` has only the drawings of the changes being sent.** The answer may then
++  offer drawings the phone already has, and it fetches the ones it lacks.
++- **What just arrived doesn't go back.** If nothing else was written since the sync began,
++  both sides know the same, and the cursors move past the new rows (`known_through` says
++  it to the one who asked). A row that ended up different from how it was sent does go
++  back: that is how a lost drawing returns.
++- **Big households travel in parts** of about 500 rows (`max_rows`, and `more` in the
++  answer), each with its own negotiation. If the connection drops, the parts that arrived
++  stay. Lists never wait for their turn, since a product is refused without its list.
++- Older versions don't know these fields and still sync, just not as small.
++
++**A cursor only moves when the other side confirmed it.** An answer can get lost, so
++having sent something is not enough: `since`, in the next question, says how far the
++other one really got.
+  
+ ## 6. Pairing and security
+  
+@@ -919,8 +938,8 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
+ - Creating a home needs a setup code that only we know, until there are accounts.
+ - 20 wrong codes from the same address stop it from trying more for 10 minutes. Old keys
+   don't count: a removed phone would block the others on its network.
+-- A message can have up to 1 MB and a drawing up to 10 MB, as between phones. A home with
+-  some thousands of products doesn't fit in one message yet (step 3a).
++- A message can have up to 1 MB and a drawing up to 10 MB, as between phones. Big homes
++  travel in parts.
+ 
+ ### Steps
+ 
+@@ -930,7 +949,8 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
+ | 2a | One exchange for both paths | Done |
+ | 2b | Server: homes, invites and keys | Done |
+ | 2c | Server: syncing | Done |
+-| 3a | The app syncs with the server, and sends big homes in parts | Next |
++| 3a | Small syncs, in parts, that survive dropped connections | Done |
++| | The app syncs with the server | Next |
+ | 3b | Connecting the home from its screen | |
+ | 4 | The server tells open phones that something changed | |
+ | 5 | Online, for our home | |
+@@ -979,8 +999,8 @@ sequenceDiagram
+   A->>S: GET /sync
+   S-->>A: {id of this copy of the home}
+   A->>A: Looks up how far it got with that copy
+-  A->>S: POST /sync/manifest {since, my changes, the drawings I have}
+-  S-->>A: {its changes, which drawings to send, which ones to fetch}
++  A->>S: POST /sync/manifest {since, my changes, their drawings}
++  S-->>A: {its changes, which drawings to send, which ones they need}
+   Note over A,S: Nothing has been saved yet
+   A->>S: POST /sync/images/... (only the ones the server lacks)
+   S-->>A: OK
+@@ -990,6 +1010,7 @@ sequenceDiagram
+   S->>S: Merges them
+   S-->>A: {its changes, how far they go}
+   A->>A: Merges them and remembers how far it got
++  Note over A,S: If something was left for another part, again from the manifest
+ ```
+ 
+ ### Two phones adding something at once
+@@ -1009,13 +1030,13 @@ sequenceDiagram
+   S-->>B: nothing new
+   A->>S: sync {milk}
+   S->>S: Saves milk as change 1
+-  S-->>A: done, you are at 0
++  S-->>A: done, you are at 1
+   B->>S: sync {bread}
+   S->>S: Saves bread as change 2
+-  S-->>B: done, you are at 0
+-  Note over A,B: Nobody was told of changes 1 and 2, so neither is marked as seen
+-  A->>S: next sync, since 0
+-  S-->>A: milk, bread
++  S-->>B: done, you are still at 0
++  Note over S,B: The milk got in before Beto's bread, so he can't be at 2 yet
++  A->>S: next sync, since 1
++  S-->>A: bread
+   B->>S: next sync, since 0
+   S-->>B: milk, bread
+ ```
+diff --git a/lib/features/sync/data/wifi_sync_peer.dart b/lib/features/sync/data/wifi_sync_peer.dart
+index 1132150..15a9c25 100644
+--- a/lib/features/sync/data/wifi_sync_peer.dart
++++ b/lib/features/sync/data/wifi_sync_peer.dart
+@@ -212,6 +212,7 @@ class WifiSyncPeer implements SyncPeer {
+   static bool isRetryable(Object error) =>
+       error is SocketException ||
+       error is TimeoutException ||
++      error is SyncInterruptedException ||
+       (error is HttpException &&
+           RegExp(r'\(5\d{2}\)$').hasMatch(error.message));
+ 
+diff --git a/packages/heladera_sync/lib/src/drawing_store.dart b/packages/heladera_sync/lib/src/drawing_store.dart
+index 3dc03fa..623e344 100644
+--- a/packages/heladera_sync/lib/src/drawing_store.dart
++++ b/packages/heladera_sync/lib/src/drawing_store.dart
+@@ -123,8 +123,13 @@ class DrawingStore {
+   }
+ 
+   Future<Uint8List?> _readVerified(File file, String hash) async {
+-    if (!await file.exists()) return null;
+-    final bytes = await file.readAsBytes();
++    // Looking first if it exists is not enough: it can be deleted in between.
++    final Uint8List bytes;
++    try {
++      bytes = await file.readAsBytes();
++    } on PathNotFoundException {
++      return null;
++    }
+     if (sha256.convert(bytes).toString() != hash) return null;
+     _checked.add(file.path);
+     return bytes;
+diff --git a/packages/heladera_sync/lib/src/sync_client.dart b/packages/heladera_sync/lib/src/sync_client.dart
+index c081b9d..694f1d6 100644
+--- a/packages/heladera_sync/lib/src/sync_client.dart
++++ b/packages/heladera_sync/lib/src/sync_client.dart
+@@ -1,5 +1,4 @@
+ import 'dart:convert';
+-import 'dart:io';
+ import 'dart:typed_data';
+ 
+ import 'drawing_store.dart';
+@@ -25,22 +24,51 @@ abstract interface class SyncPeer {
+   Future<Map<String, Object?>> exchange(Map<String, Object?> request);
+ }
+ 
++/// Something changed in the middle of a sync, on either side. Nothing was left
++/// halfway, and starting the sync again works.
++class SyncInterruptedException implements Exception {
++  const SyncInterruptedException();
++
++  @override
++  String toString() => 'Algo cambió mientras se sincronizaba';
++}
++
+ /// The half of a sync that asks. `SyncHost` is the one that answers.
+ class SyncClient {
+-  const SyncClient(this._store, this._images);
++  const SyncClient(this._store, this._images, {this.partRows = 500});
++
++  /// A household with many products travels in parts of about this many rows.
++  /// If the connection drops, the parts that arrived don't travel again.
++  final int partRows;
+ 
+   final SyncStore _store;
+   final DrawingStore _images;
+ 
+-  /// Leaves everything as it was when [isCurrent] stops being true halfway.
++  /// Stops without saving anything else when [isCurrent] stops being true.
+   Future<void> syncWith(
+     SyncPeer peer, {
+     String address = '',
+     required bool Function() isCurrent,
+   }) async {
+     final peerId = await peer.identify();
+-    if (!isCurrent()) return;
+-    final request = await _store.requestFor(address, peerId: peerId);
++    var more = true;
++    while (more && isCurrent()) {
++      more = await _syncPart(peer, peerId, address, isCurrent);
++    }
++  }
++
++  /// Returns whether something was left for another part, on either side.
++  Future<bool> _syncPart(
++    SyncPeer peer,
++    String peerId,
++    String address,
++    bool Function() isCurrent,
++  ) async {
++    final request = await _store.requestFor(
++      address,
++      peerId: peerId,
++      maxRows: partRows,
++    );
+     final available = await _store.availableImageHashes();
+     final outgoing = SyncImageNegotiation.withoutMissingImages(
+       request['changes'],
+@@ -48,7 +76,11 @@ class SyncClient {
+       _images,
+     );
+     request['changes'] = outgoing;
+-    request['image_hashes'] = available.toList()..sort();
++    request['max_rows'] = partRows;
++    // Only the drawings these changes need: listing all of them took much more
++    // than the changes. The other end may then offer some that are here.
++    request['image_hashes'] =
++        SyncImageNegotiation.referenced(outgoing, _images).toList()..sort();
+ 
+     final manifest = await peer.negotiate(request);
+     final snapshotId = manifest['snapshot_id'];
+@@ -74,11 +106,19 @@ class SyncClient {
+     for (final hash in toSend) {
+       final bytes = await _images.readHash(hash);
+       if (bytes == null) {
+-        throw HttpException('Falta el dibujo $hash en este dispositivo');
++        // Syncing with another device deleted its product in the meantime.
++        throw const SyncInterruptedException();
+       }
+       await peer.sendImage(hash, bytes);
+     }
++    // Also the ones from a sync that was cut off before saving its changes.
++    final here = await _images.availableHashes([
++      for (final change in incoming)
++        if ((change['row']! as Map)['image_src'] case final String source)
++          source,
++    ]);
+     for (final hash in toGet) {
++      if (here.contains(hash)) continue;
+       await _images.storeDownloaded(hash, await peer.getImage(hash));
+     }
+ 
+@@ -90,12 +130,13 @@ class SyncClient {
+         'Las filas sincronizadas no coinciden con la negociación de imágenes',
+       );
+     }
+-    if (!isCurrent()) return;
++    if (!isCurrent()) return false;
+     await _store.applyResponse(
+       peerId: peerId,
+       peerAddress: address,
+       response: response,
+       sentThrough: request['cursor']! as int,
+     );
++    return request['more'] == true || manifest['more'] == true;
+   }
+ }
+diff --git a/packages/heladera_sync/lib/src/sync_host.dart b/packages/heladera_sync/lib/src/sync_host.dart
+index 16de39b..9ea604f 100644
+--- a/packages/heladera_sync/lib/src/sync_host.dart
++++ b/packages/heladera_sync/lib/src/sync_host.dart
+@@ -3,6 +3,7 @@ import 'dart:math';
+ import 'dart:typed_data';
+ 
+ import 'drawing_store.dart';
++import 'sync_client.dart';
+ import 'sync_image_negotiation.dart';
+ import 'sync_store.dart';
+ 
+@@ -27,6 +28,10 @@ class SyncHost {
+   final Map<String, _Snapshot> _snapshots = {};
+   int _generation = 0;
+ 
++  /// Drawings that arrived for an exchange that didn't happen yet. If it gets
++  /// cut off, they don't have to travel again.
++  final Set<String> _received = {};
++
+   /// The last exchange that started. They go one at a time.
+   Future<void> _lastExchange = Future.value();
+ 
+@@ -36,6 +41,7 @@ class SyncHost {
+   void reset() {
+     _generation++;
+     _snapshots.clear();
++    _received.clear();
+   }
+ 
+   /// Says what [memberId] is missing and which drawings have to travel first.
+@@ -48,6 +54,11 @@ class SyncHost {
+     if (since is! int || since < 0) {
+       throw const FormatException('Invalid manifest cursor');
+     }
++    // Older versions don't ask for parts, as they wouldn't ask for the next.
++    final maxRows = request['max_rows'];
++    if (maxRows != null && (maxRows is! int || maxRows < 1)) {
++      throw const FormatException('Invalid number of rows');
++    }
+     final clientHashes =
+         SyncImageNegotiation.readHashes(request['image_hashes']).toSet();
+     final clientChanges = SyncImageNegotiation.withoutMissingImages(
+@@ -55,7 +66,8 @@ class SyncHost {
+       clientHashes,
+       _images,
+     );
+-    final snapshot = await _store.snapshotAfter(since);
++    final snapshot =
++        await _store.snapshotAfter(since, maxRows: maxRows as int?);
+     final hostHashes = await _store.availableImageHashes();
+     final hostChanges = SyncImageNegotiation.withoutMissingImages(
+       snapshot.changes,
+@@ -64,7 +76,7 @@ class SyncHost {
+     );
+     final uploadToServer = SyncImageNegotiation.missingHashes(
+       referenced: SyncImageNegotiation.referenced(clientChanges, _images),
+-      available: hostHashes,
++      available: {...hostHashes, ..._received},
+     );
+     final uploadToClient = SyncImageNegotiation.missingHashes(
+       referenced: SyncImageNegotiation.referenced(hostChanges, _images),
+@@ -74,7 +86,7 @@ class SyncHost {
+       List<int>.generate(24, (_) => Random.secure().nextInt(256)),
+     );
+     _snapshots[snapshotId] = _Snapshot(
+-      createdAt: _now(),
++      usedAt: _now(),
+       memberId: memberId,
+       request: {...request, 'changes': clientChanges},
+       changes: hostChanges,
+@@ -87,6 +99,7 @@ class SyncHost {
+       'snapshot_id': snapshotId,
+       'changes': hostChanges,
+       'cursor': snapshot.cursor,
++      'more': snapshot.more,
+       'upload_to_server': uploadToServer,
+       'upload_to_client': uploadToClient,
+     };
+@@ -101,6 +114,7 @@ class SyncHost {
+       throw const FormatException('Image was not requested by a manifest');
+     }
+     await _images.storeDownloaded(hash, bytes);
++    _received.add(hash);
+   }
+ 
+   /// Null when [memberId] has no reason to ask for it.
+@@ -155,9 +169,12 @@ class SyncHost {
+           if ((change['row'] as Map)['image_src'] case final String source)
+             source,
+     };
+-    final here = await _images.availableHashes(sources);
+-    if (!sources
+-        .every((source) => here.contains(_images.hashFromSource(source)))) {
++    final needed = {
++      for (final source in sources) _images.hashFromSource(source)
++    };
++    final missing = needed.difference(await _images.availableHashes(sources));
++    if (missing.isNotEmpty) {
++      _received.removeAll(missing);
+       throw const SyncInterruptedException();
+     }
+     if (generation != _generation) throw const SyncInterruptedException();
+@@ -168,6 +185,7 @@ class SyncHost {
+       responseCursor: snapshot.cursor,
+     );
+     _snapshots.remove(snapshotId);
++    _received.removeAll(needed);
+     return response;
+   }
+ 
+@@ -175,16 +193,21 @@ class SyncHost {
+     String memberId,
+     String hash,
+     List<String> Function(_Snapshot snapshot) hashes,
+-  ) =>
+-      _snapshots.values.any(
+-        (snapshot) =>
+-            snapshot.memberId == memberId &&
+-            !_isExpired(snapshot) &&
+-            hashes(snapshot).contains(hash),
+-      );
++  ) {
++    for (final snapshot in _snapshots.values) {
++      if (snapshot.memberId == memberId &&
++          !_isExpired(snapshot) &&
++          hashes(snapshot).contains(hash)) {
++        // Many drawings can take longer than a negotiation lasts.
++        snapshot.usedAt = _now();
++        return true;
++      }
++    }
++    return false;
++  }
+ 
+   bool _isExpired(_Snapshot snapshot) =>
+-      _now().difference(snapshot.createdAt) > _snapshotLife;
++      _now().difference(snapshot.usedAt) > _snapshotLife;
+ 
+   void _prune() {
+     _snapshots.removeWhere((_, snapshot) => _isExpired(snapshot));
+@@ -195,16 +218,10 @@ class SyncHost {
+   }
+ }
+ 
+-/// Something changed on this device in the middle of a sync. Nothing was saved,
+-/// and starting the sync again works.
+-class SyncInterruptedException implements Exception {
+-  const SyncInterruptedException();
+-}
+-
+ /// What was offered to a device, so it gets exactly that.
+ class _Snapshot {
+-  const _Snapshot({
+-    required this.createdAt,
++  _Snapshot({
++    required this.usedAt,
+     required this.memberId,
+     required this.request,
+     required this.changes,
+@@ -213,7 +230,7 @@ class _Snapshot {
+     required this.uploadToClient,
+   });
+ 
+-  final DateTime createdAt;
++  DateTime usedAt;
+   final String memberId;
+   final Map<String, Object?> request;
+   final List<Map<String, Object?>> changes;
+diff --git a/packages/heladera_sync/lib/src/sync_store.dart b/packages/heladera_sync/lib/src/sync_store.dart
+index 4ad83bb..c8c915a 100644
+--- a/packages/heladera_sync/lib/src/sync_store.dart
++++ b/packages/heladera_sync/lib/src/sync_store.dart
+@@ -4,6 +4,13 @@ import 'drawing_store.dart';
+ import 'household_database.dart';
+ import 'sync_merge_engine.dart';
+ 
++/// Changes up to [cursor]. With [more], there are others after it.
++typedef ChangesPart = ({
++  int cursor,
++  List<Map<String, Object?>> changes,
++  bool more,
++});
++
+ /// Reads what another device doesn't know yet and merges what it sends.
+ class SyncStore {
+   SyncStore(this._appDatabase, {required DrawingStore imageStorage})
+@@ -37,9 +44,12 @@ class SyncStore {
+     return rows.isEmpty ? null : rows.first['id'] as String?;
+   }
+ 
++  /// What to ask a device, with at most about [maxRows] changes for it. When
++  /// some were left for later, `more` is true.
+   Future<Map<String, Object?>> requestFor(
+     String peerAddress, {
+     String? peerId,
++    int? maxRows,
+   }) async {
+     return _appDatabase.database.transaction((transaction) async {
+       final peerRows = await transaction.query(
+@@ -52,43 +62,29 @@ class SyncStore {
+           peerRows.isEmpty ? const <String, Object?>{} : peerRows.first;
+       final pullCursor = peer['pull_cursor'] as int? ?? 0;
+       final pushCursor = peer['push_cursor'] as int? ?? 0;
+-      final cursor = await _currentSequence(transaction);
+-      final changes = await _changesAfter(
+-        pushCursor,
+-        throughSequence: cursor,
+-        executor: transaction,
+-      );
++      final part = await _changesAfter(transaction, pushCursor, maxRows);
+       return {
+         'since': pullCursor,
+-        'cursor': cursor,
+-        'changes': changes,
++        'cursor': part.cursor,
++        'changes': part.changes,
++        'more': part.more,
+       };
+     });
+   }
+ 
+-  Future<({int cursor, List<Map<String, Object?>> changes})> snapshotAfter(
+-    int since,
+-  ) async {
++  /// What changed here after [since], or the first [maxRows] or so.
++  Future<ChangesPart> snapshotAfter(int since, {int? maxRows}) async {
+     return _appDatabase.database.transaction((transaction) async {
+-      final cursor = await _currentSequence(transaction);
+-      if (since > cursor) {
++      if (since > await _currentSequence(transaction)) {
+         throw const FormatException('since cursor is ahead of this device');
+       }
+-      return (
+-        cursor: cursor,
+-        changes: await _changesAfter(
+-          since,
+-          throughSequence: cursor,
+-          executor: transaction,
+-        ),
+-      );
++      return _changesAfter(transaction, since, maxRows);
+     });
+   }
+ 
+   Future<Map<String, Object?>> exchange(
+     String senderId,
+-    Map<String, Object?> request,
+-    {
++    Map<String, Object?> request, {
+     required List<Map<String, Object?>> responseChanges,
+     required int responseCursor,
+   }) async {
+@@ -96,6 +92,7 @@ class SyncStore {
+     final senderCursor = _nonNegativeInt(request['cursor'], 'cursor');
+     final changes = _readChangeList(request['changes']);
+     final cleanupImages = <String>{};
++    var senderKnows = responseCursor;
+     await _appDatabase.database.transaction((transaction) async {
+       final currentSequence = await _currentSequence(transaction);
+       if (since > currentSequence) {
+@@ -104,7 +101,11 @@ class SyncStore {
+       if (responseCursor > currentSequence) {
+         throw const FormatException('Snapshot cursor is ahead of this device');
+       }
+-      await _applyChanges(transaction, changes, cleanupImages);
++      final knownThrough =
++          await _applyChanges(transaction, changes, cleanupImages);
++      // If nothing else changed here since the answer was prepared, what was
++      // just saved came from the sender, who doesn't need it back.
++      if (currentSequence == responseCursor) senderKnows = knownThrough;
+       final peerRows = await transaction.query(
+         'peer',
+         where: 'member_id = ?',
+@@ -119,8 +120,12 @@ class SyncStore {
+           'member_id': senderId,
+           'pull_cursor':
+               _maxInt(oldPeer['pull_cursor'] as int? ?? 0, senderCursor),
+-          'push_cursor':
+-              _maxInt(oldPeer['push_cursor'] as int? ?? 0, responseCursor),
++          // The answer can get lost, so what is in it doesn't count yet. The
++          // next question says how far the sender really got.
++          'push_cursor': _maxInt(
++            oldPeer['push_cursor'] as int? ?? 0,
++            since == responseCursor ? senderKnows : since,
++          ),
+           'address': oldPeer['address'],
+         },
+         conflictAlgorithm: ConflictAlgorithm.replace,
+@@ -129,7 +134,12 @@ class SyncStore {
+     });
+     _appDatabase.notifyChanged(local: false);
+     await _cleanupAfterTransaction(cleanupImages);
+-    return {'changes': responseChanges, 'cursor': responseCursor};
++    return {
++      'changes': responseChanges,
++      'cursor': responseCursor,
++      // Older versions don't look at it, and get their own changes back once.
++      'known_through': senderKnows,
++    };
+   }
+ 
+   Future<void> applyResponse({
+@@ -139,10 +149,14 @@ class SyncStore {
+     required int sentThrough,
+   }) async {
+     final cursor = _nonNegativeInt(response['cursor'], 'cursor');
++    final knownThrough =
++        _nonNegativeInt(response['known_through'] ?? cursor, 'known_through');
+     final changes = _readChangeList(response['changes']);
+     final cleanupImages = <String>{};
+     await _appDatabase.database.transaction((transaction) async {
+-      await _applyChanges(transaction, changes, cleanupImages);
++      final currentSequence = await _currentSequence(transaction);
++      final peerKnows =
++          await _applyChanges(transaction, changes, cleanupImages);
+       final rows = await transaction.query(
+         'peer',
+         where: 'member_id = ?',
+@@ -156,11 +170,12 @@ class SyncStore {
+           'member_id': peerId,
+           'pull_cursor': _maxInt(
+             oldPeer['pull_cursor'] as int? ?? 0,
+-            cursor,
++            _maxInt(cursor, knownThrough),
+           ),
+           'push_cursor': _maxInt(
+             oldPeer['push_cursor'] as int? ?? 0,
+-            sentThrough,
++            // The same as in [exchange]: what just arrived doesn't go back.
++            currentSequence == sentThrough ? peerKnows : sentThrough,
+           ),
+           'address': peerAddress,
+         },
+@@ -194,65 +209,66 @@ class SyncStore {
+     );
+   }
+ 
+-  Future<List<Map<String, Object?>>> _changesAfter(
+-    int sequence, {
+-    int? throughSequence,
+-    DatabaseExecutor? executor,
+-  }) async {
+-    final db = executor ?? _appDatabase.database;
+-    final households = await db.query('household', limit: 1);
+-    if (households.isEmpty) return [];
+-    final householdId = households.first['id'] as String;
+-    final range = throughSequence == null ? 'seq > ?' : 'seq > ? AND seq <= ?';
+-    final rangeArgs = [
+-      sequence,
+-      if (throughSequence != null) throughSequence,
+-    ];
++  Future<ChangesPart> _changesAfter(
++    Transaction transaction,
++    int sequence,
++    int? maxRows,
++  ) async {
++    final current = await _currentSequence(transaction);
++    final householdId = await _householdId(transaction);
++    if (householdId == null) {
++      return (
++        cursor: current,
++        changes: const <Map<String, Object?>>[],
++        more: false,
++      );
++    }
+     // Everything starts from the lists of the household, so private lists and
+     // their products can't get here.
+-    final lists = await db.query(
++    final lists = await transaction.query(
+       'list',
+-      where: 'household_id = ? AND $range',
+-      whereArgs: [householdId, ...rangeArgs],
+-      orderBy: 'seq ASC',
++      where: 'household_id = ? AND seq > ?',
++      whereArgs: [householdId, sequence],
+     );
+-    final products = await db.query(
++    final products = await transaction.query(
+       'product',
+-      where: '$_isShared AND $range',
+-      whereArgs: [householdId, ...rangeArgs],
++      where: '$_isShared AND seq > ?',
++      whereArgs: [householdId, sequence],
+       orderBy: 'seq ASC',
++      limit: maxRows == null ? null : maxRows + 1,
+     );
+-    final members = await db.query(
++    final members = await transaction.query(
+       'member',
+-      where: throughSequence == null
+-          ? 'household_id = ? AND seq > ?'
+-          : 'household_id = ? AND seq > ? AND seq <= ?',
+-      whereArgs: throughSequence == null
+-          ? [householdId, sequence]
+-          : [householdId, sequence, throughSequence],
++      where: 'household_id = ? AND seq > ?',
++      whereArgs: [householdId, sequence],
+       orderBy: 'seq ASC',
++      limit: maxRows == null ? null : maxRows + 1,
++    );
++    final rows = [
++      for (final row in lists) ('list', row),
++      for (final row in products) ('product', row),
++      for (final row in members) ('member', row),
++    ]..sort((a, b) => (a.$2['seq']! as int).compareTo(b.$2['seq']! as int));
++    final more = maxRows != null && rows.length > maxRows;
++    final cursor = more ? rows[maxRows - 1].$2['seq']! as int : current;
++    return (
++      cursor: cursor,
++      changes: [
++        for (final (table, row) in rows)
++          // A product is refused when its list hasn't arrived, and a list can
++          // have changed after its products. So lists never wait.
++          if (table == 'list' || (row['seq']! as int) <= cursor)
++            {
++              'table': table,
++              'row': {...row}
++                ..remove('seq')
++                ..removeWhere(
++                  (column, _) => table == 'product' && column == 'household_id',
++                ),
++            },
++      ],
++      more: more,
+     );
+-    final changes = <(int, Map<String, Object?>)>[
+-      for (final row in lists)
+-        (row['seq'] as int, {'table': 'list', 'row': _withoutSequence(row)}),
+-      for (final row in products)
+-        (
+-          row['seq'] as int,
+-          {
+-            'table': 'product',
+-            'row': _withoutSequence(row)..remove('household_id'),
+-          },
+-        ),
+-      for (final row in members)
+-        (row['seq'] as int, {'table': 'member', 'row': _withoutSequence(row)}),
+-    ];
+-    changes.sort((a, b) => a.$1.compareTo(b.$1));
+-    return changes.map((entry) => entry.$2).toList();
+-  }
+-
+-  Map<String, Object?> _withoutSequence(Map<String, Object?> row) {
+-    final copy = Map<String, Object?>.from(row)..remove('seq');
+-    return copy;
+   }
+ 
+   List<Map<String, Object?>> _readChangeList(Object? value) {
+@@ -270,7 +286,9 @@ class SyncStore {
+     }).toList();
+   }
+ 
+-  Future<void> _applyChanges(
++  /// Returns up to which sequence number the sender knows everything written
++  /// here: all of it, or up to the first row that didn't end up as it was sent.
++  Future<int> _applyChanges(
+     Transaction transaction,
+     List<Map<String, Object?>> changes,
+     Set<String> cleanupImages,
+@@ -282,13 +300,15 @@ class SyncStore {
+     // Products need their list to be here already.
+     final lists = changes.where((change) => change['table'] == 'list');
+     final others = changes.where((change) => change['table'] != 'list');
++    var knownThrough = await _currentSequence(transaction);
++    var asSent = true;
+     for (final change in [...lists, ...others]) {
+       final incoming = change['row']! as Map<String, Object?>;
+       switch (change['table']) {
+         case 'list':
+           await _applyList(transaction, currentHouseholdId, incoming);
+         case 'product':
+-          await _applyProduct(
++          asSent &= await _applyProduct(
+             transaction,
+             currentHouseholdId,
+             incoming,
+@@ -299,7 +319,9 @@ class SyncStore {
+         default:
+           throw const FormatException('Unsupported sync table');
+       }
++      if (asSent) knownThrough = await _currentSequence(transaction);
+     }
++    return knownThrough;
+   }
+ 
+   Future<void> _applyList(
+@@ -370,7 +392,8 @@ class SyncStore {
+     return rows.isNotEmpty;
+   }
+ 
+-  Future<void> _applyProduct(
++  /// Returns whether the sender knows what this device has now.
++  Future<bool> _applyProduct(
+     Transaction transaction,
+     String householdId,
+     Map<String, Object?> source,
+@@ -403,13 +426,15 @@ class SyncStore {
+     for (final image in [existing?['image_src'], incoming['image_src']]) {
+       if (image is String && image != mergedImage) cleanupImages.add(image);
+     }
+-    if (existing != null && _sameProduct(existing, merged)) return;
++    // It has its own sequence number already, so it isn't forgotten.
++    if (existing != null && _sameProduct(existing, merged)) return true;
+     final sequence = await _appDatabase.nextSequence(transaction);
+     await transaction.insert(
+       'product',
+       {...merged, 'seq': sequence},
+       conflictAlgorithm: ConflictAlgorithm.replace,
+     );
++    return _sameProduct(incoming, merged);
+   }
+ 
+   Map<String, Object?> _validatedProduct(Map<String, Object?> row) {
+@@ -426,7 +451,8 @@ class SyncStore {
+         !_isNullableInt(row['deleted_at']) ||
+         !_isNullableInt(row['image_updated_at']) ||
+         (row['image_src'] != null &&
+-            _imageStorage.hashFromSource(row['image_src'] as String?) == null)) {
++            _imageStorage.hashFromSource(row['image_src'] as String?) ==
++                null)) {
+       throw const FormatException('Invalid product row');
+     }
+     return {
+diff --git a/test/drawing_image_storage_test.dart b/test/drawing_image_storage_test.dart
+index 022baf6..b6c7cb1 100644
+--- a/test/drawing_image_storage_test.dart
++++ b/test/drawing_image_storage_test.dart
+@@ -72,6 +72,18 @@ void main() {
+     expect(await reopened.read(imageSrc), bytes);
+   });
+ 
++  test('a drawing can be deleted while it is being read', () async {
++    for (var i = 0; i < 100; i++) {
++      final bytes = Uint8List.fromList([1, 2, i]);
++      final imageSrc = await storage.save(bytes);
++      final reads = [for (var j = 0; j < 4; j++) storage.read(imageSrc)];
++      await storage.delete(imageSrc);
++      for (final read in await Future.wait(reads)) {
++        expect(read, anyOf(isNull, bytes));
++      }
++    }
++  });
++
+   test('deleting a drawing twice at once is fine', () async {
+     final imageSrc = await storage.save(Uint8List.fromList([1, 2, 3]));
+     await Future.wait([storage.delete(imageSrc), storage.delete(imageSrc)]);
+diff --git a/test/sync_exchange_test.dart b/test/sync_exchange_test.dart
+index 2aad061..28a5431 100644
+--- a/test/sync_exchange_test.dart
++++ b/test/sync_exchange_test.dart
+@@ -9,7 +9,10 @@ import 'package:no_se_que_hay_en_la_heladera/core/database/app_database.dart';
+ import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/drawing_image_storage.dart';
+ import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/repositories/sqlite_grocery_repository.dart';
+ import 'package:no_se_que_hay_en_la_heladera/features/household/data/repositories/sqlite_household_repository.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/lists/data/sqlite_list_repository.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shopping_list.dart';
+ import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_data_store.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/sync/data/wifi_sync_peer.dart';
+ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+ 
+ /// Lets a test do something right after looking for drawings, once.
+@@ -38,7 +41,8 @@ class _Phone {
+   late final groceries =
+       SqliteGroceryRepository(database, imageStorage: drawings);
+   late final _store = SyncDataStore(database, imageStorage: drawings);
+-  late final client = SyncClient(_store, drawings);
++  late final client = SyncClient(_store, drawings, partRows: partRows);
++  int partRows = 500;
+   DateTime time = DateTime(2026);
+   late final host = SyncHost(_store, drawings, now: () => time);
+ 
+@@ -67,29 +71,61 @@ class _Link implements SyncPeer {
+   final _Phone to;
+   final List<String> drawingsSent = [];
+   final List<String> drawingsReceived = [];
++
++  /// The names of the products in each part, and what travelled in all.
++  final List<List<Object?>> sent = [];
++  final List<List<Object?>> received = [];
++  int bytes = 0;
++
++  /// Breaks the connection before this many drawings.
++  int? maxDrawings;
++  Future<void> Function()? afterNegotiating;
++  void Function()? beforeSending;
+   Future<void> Function()? beforeFetching;
+   Future<void> Function()? beforeExchange;
+   void Function()? duringExchange;
+   bool losesTheAnswer = false;
+ 
+-  Map<String, Object?> _travel(Map<String, Object?> data) =>
+-      jsonDecode(jsonEncode(data)) as Map<String, Object?>;
++  Map<String, Object?> _travel(Map<String, Object?> data) {
++    final text = jsonEncode(data);
++    bytes += text.length;
++    return jsonDecode(text) as Map<String, Object?>;
++  }
++
++  List<Object?> _names(Map<String, Object?> data) => [
++        for (final change in data['changes']! as List)
++          if ((change as Map)['table'] == 'product')
++            (change['row'] as Map)['name'],
++      ];
++
++  void _countDrawing() {
++    final left = maxDrawings;
++    if (left == 0) throw const SocketException('dropped');
++    if (left != null) maxDrawings = left - 1;
++  }
+ 
+   @override
+   Future<String> identify() => to.id;
+ 
+   @override
+-  Future<Map<String, Object?>> negotiate(Map<String, Object?> request) async =>
+-      _travel(await to.host.negotiate(await from.id, _travel(request)));
++  Future<Map<String, Object?>> negotiate(Map<String, Object?> request) async {
++    final answer =
++        _travel(await to.host.negotiate(await from.id, _travel(request)));
++    await afterNegotiating?.call();
++    return answer;
++  }
+ 
+   @override
+   Future<void> sendImage(String hash, Uint8List bytes) async {
++    _countDrawing();
++    beforeSending?.call();
+     drawingsSent.add(hash);
+     await to.host.receiveImage(await from.id, hash, bytes);
+   }
+ 
+   @override
+   Future<Uint8List> getImage(String hash) async {
++    _countDrawing();
+     drawingsReceived.add(hash);
+     await beforeFetching?.call();
+     return (await to.host.imageFor(await from.id, hash))!;
+@@ -101,6 +137,8 @@ class _Link implements SyncPeer {
+     final answering = to.host.exchange(await from.id, _travel(request));
+     duringExchange?.call();
+     final answer = _travel(await answering);
++    sent.add(_names(request));
++    received.add(_names(answer));
+     if (losesTheAnswer) throw const SocketException('lost');
+     return answer;
+   }
+@@ -174,9 +212,10 @@ void main() {
+     await ana.syncWith(_Link(from: ana, to: caro));
+     expect(await caro.products, {'Leche entera': null});
+ 
+-    // And someone who has it gives it back.
++    // And someone who has it notices, and gives it back the next time.
+     await ana.syncWith(_Link(from: ana, to: beto));
+     expect(await beto.products, {'Leche entera': milk});
++    await ana.syncWith(_Link(from: ana, to: beto));
+     expect(await ana.products, {'Leche entera': milk});
+   });
+ 
+@@ -219,6 +258,15 @@ void main() {
+     await ana.syncWith(_Link(from: ana, to: beto));
+     expect(await ana.products, isEmpty);
+ 
++    // Or about to send it, and another phone told her to delete it.
++    final salt = await ana.add('Sal', drawing: shared);
++    await interrupted(
++      _Link(from: ana, to: beto)
++        ..afterNegotiating = () => ana.groceries.deleteProduct(salt),
++    );
++    await ana.syncWith(_Link(from: ana, to: beto));
++    expect(await beto.products, isEmpty);
++
+     // Ana has the same one, so it doesn't travel, and Beto deletes his.
+     final bread = await beto.add('Pan', drawing: shared);
+     await ana.add('Yerba', drawing: shared);
+@@ -276,6 +324,193 @@ void main() {
+     expect((await beto.products).keys, ['Leche', 'Pan']);
+   });
+ 
++  test('syncing without news is small, however many drawings there are',
++      () async {
++    for (var i = 0; i < 40; i++) {
++      await ana.add('Producto $i', drawing: _drawing('$i'));
++    }
++    await ana.syncWith(_Link(from: ana, to: beto));
++    // The size doesn't depend on the household, so this is small for any.
++    final quiet = _Link(from: ana, to: beto);
++    await ana.syncWith(quiet);
++    expect(quiet.bytes, lessThan(1024));
++
++    await beto.add('Pan', drawing: _drawing('pan'));
++    final news = _Link(from: ana, to: beto);
++    await ana.syncWith(news);
++    expect(news.bytes, lessThan(3 * 1024));
++    expect(await ana.products, await beto.products);
++  });
++
++  test('nobody gets back what they just sent', () async {
++    for (final name in ['Leche', 'Pan', 'Sal']) {
++      await ana.add(name);
++    }
++    final first = _Link(from: ana, to: beto);
++    await ana.syncWith(first);
++    expect(first.sent, [
++      ['Leche', 'Pan', 'Sal'],
++    ]);
++    for (final (from, to) in [(ana, beto), (beto, ana), (ana, beto)]) {
++      final next = _Link(from: from, to: to);
++      await from.syncWith(next);
++      expect([next.sent.single, next.received.single], [isEmpty, isEmpty]);
++    }
++
++    // Nor what they have just received.
++    await beto.add('Yerba');
++    final second = _Link(from: ana, to: beto);
++    await ana.syncWith(second);
++    expect(second.received.single, ['Yerba']);
++    final third = _Link(from: ana, to: beto);
++    await ana.syncWith(third);
++    expect([third.sent.single, third.received.single], [isEmpty, isEmpty]);
++
++    // Someone else still gets it from whoever received it.
++    final caro = await open('caro');
++    await caro.households
++        .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
++    final relayed = _Link(from: caro, to: beto);
++    await caro.syncWith(relayed);
++    expect(relayed.received.single, ['Leche', 'Pan', 'Sal', 'Yerba']);
++  });
++
++  test('what happens during a sync is not taken for something known', () async {
++    final milk = await ana.add('Leche');
++    await ana.syncWith(_Link(from: ana, to: beto));
++
++    // Both add something after saying what they had.
++    await ana.groceries.markBought(milk);
++    await ana.syncWith(
++      _Link(from: ana, to: beto)
++        ..beforeExchange = () async {
++          await ana.add('De Ana');
++          await beto.add('De Beto');
++        },
++    );
++    expect((await ana.products).keys, isNot(contains('De Beto')));
++    await ana.syncWith(_Link(from: ana, to: beto));
++    expect((await ana.products).keys, ['De Ana', 'De Beto', 'Leche']);
++    expect((await beto.products).keys, ['De Ana', 'De Beto', 'Leche']);
++  });
++
++  test('a big household travels in parts, and goes on where it was', () async {
++    ana.partRows = beto.partRows = 10;
++    // Beto has more, so he still has parts left when Ana has none.
++    final lists = SqliteListRepository(ana.database);
++    final pharmacy = await lists.createList(
++      'Farmacia',
++      color: ListColor.blue,
++      shared: true,
++      restocks: true,
++    );
++    for (var i = 0; i < 14; i++) {
++      await ana.groceries.addProduct(pharmacy.id, 'A$i', 5);
++    }
++    for (var i = 0; i < 35; i++) {
++      await beto.add('B$i');
++    }
++    // Ana's list changes after its products, and has to arrive before them.
++    await lists.renameList(pharmacy.id, 'Botiquín');
++
++    var parts = 0;
++    final first = _Link(from: ana, to: beto)
++      ..beforeExchange = () async {
++        if (++parts == 2) throw const SocketException('dropped');
++      };
++    await expectLater(ana.syncWith(first), throwsA(isA<SocketException>()));
++    expect(first.sent, hasLength(1));
++    final arrived = first.sent.single.toSet();
++    expect(arrived, isNotEmpty);
++
++    final second = _Link(from: ana, to: beto);
++    await ana.syncWith(second);
++    final rest = second.sent.expand((names) => names).toSet();
++    expect(rest.intersection(arrived), isEmpty);
++    for (final part in [...first.sent, ...second.sent, ...second.received]) {
++      expect(part.length, lessThanOrEqualTo(10));
++    }
++    expect(await ana.products, hasLength(49));
++    expect(await beto.products, await ana.products);
++    expect(
++      (await SqliteListRepository(beto.database).watchLists().first)
++          .map((list) => list.name),
++      ['Súper', 'Botiquín'],
++    );
++
++    // Someone new gets all of it at once, and has nothing to send back.
++    final caro = await open('caro')
++      ..partRows = 10;
++    await caro.households
++        .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
++    final joining = _Link(from: caro, to: beto);
++    await caro.syncWith(joining);
++    expect(await caro.products, await beto.products);
++    expect(joining.received.length, greaterThan(4));
++    expect(joining.sent.expand((names) => names), isEmpty);
++  });
++
++  test('drawings that arrived before a cut do not travel again', () async {
++    for (var i = 0; i < 6; i++) {
++      await ana.add('A$i', drawing: _drawing('a$i'));
++      await beto.add('B$i', drawing: _drawing('b$i'));
++    }
++    final sent = <String>[];
++    final received = <String>[];
++    for (final drawings in [4, 5, null]) {
++      final link = _Link(from: ana, to: beto)..maxDrawings = drawings;
++      await ana.syncWith(link).onError<SocketException>((_, __) {});
++      sent.addAll(link.drawingsSent);
++      received.addAll(link.drawingsReceived);
++    }
++    expect([sent.length, received.length], [6, 6]);
++    expect(await ana.products, hasLength(12));
++    expect(await beto.products, await ana.products);
++    expect((await beto.products).values, everyElement(isNotNull));
++  });
++
++  test('a drawing that arrived and then went missing is asked for again',
++      () async {
++    final milk = _drawing('leche');
++    await ana.add('Leche', drawing: milk);
++    final cut = _Link(from: ana, to: beto)
++      ..beforeExchange = () async => throw const SocketException('dropped');
++    await expectLater(ana.syncWith(cut), throwsA(isA<SocketException>()));
++    final row = (await ana.database.database.query('product')).single;
++    await beto.drawings.delete(row['image_src']! as String);
++
++    await expectLater(
++      ana.syncWith(_Link(from: ana, to: beto)),
++      throwsA(isA<SyncInterruptedException>()),
++    );
++    await ana.syncWith(_Link(from: ana, to: beto));
++    expect(await beto.products, {'Leche': milk});
++  });
++
++  test('a slow connection can take longer than a negotiation lasts', () async {
++    for (var i = 0; i < 6; i++) {
++      await ana.add('A$i', drawing: _drawing('$i'));
++    }
++    final slow = _Link(from: ana, to: beto)
++      ..beforeSending =
++          () => beto.time = beto.time.add(const Duration(minutes: 2));
++    await ana.syncWith(slow);
++    expect(await beto.products, hasLength(6));
++  });
++
++  test('an answer that got lost is not taken for known by the other one',
++      () async {
++    await beto.add('Pan');
++    await expectLater(
++      ana.syncWith(_Link(from: ana, to: beto)..losesTheAnswer = true),
++      throwsA(isA<SocketException>()),
++    );
++    // Beto believes that Ana has it, so he doesn't mention it.
++    await beto.syncWith(_Link(from: beto, to: ana));
++    await ana.syncWith(_Link(from: ana, to: beto));
++    expect((await ana.products).keys, ['Pan']);
++  });
++
+   test('stopping halfway changes nothing on the phone that asked', () async {
+     await beto.add('Pan');
+     var current = true;
+@@ -369,6 +604,18 @@ void main() {
+     );
+   });
+ 
++  test('the app tries again by itself when trying again helps', () {
++    for (final (error, retries) in [
++      (const SocketException('x'), true),
++      (const HttpException('x (503)'), true),
++      (const SyncInterruptedException(), true),
++      (const FormatException('x'), false),
++      (const SyncAuthenticationException(), false),
++    ]) {
++      expect(WifiSyncPeer.isRetryable(error), retries, reason: '$error');
++    }
++  });
++
+   test('signatures only check with the same secret, content and time', () {
+     final signature = SyncSignature(base64UrlEncode(List.filled(32, 7)));
+     final other = SyncSignature(base64UrlEncode(List.filled(32, 8)));
+diff --git a/test/sync_simulation_test.dart b/test/sync_simulation_test.dart
+index da288be..e617b7e 100644
+--- a/test/sync_simulation_test.dart
++++ b/test/sync_simulation_test.dart
+@@ -14,20 +14,29 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+ 
+ /// People using the app at random for a while, with connections that drop.
+ ///
+-/// They only sync through one device that answers and never asks, like the
+-/// server. In the end everyone has to see the same, with nothing missing.
++/// In the end everyone has to see the same, with nothing missing, whether they
++/// sync with each other or only through one device that answers and never asks,
++/// like the server.
+ void main() {
+   setUpAll(() {
+     sqfliteFfiInit();
+     databaseFactory = databaseFactoryFfi;
+   });
+ 
+-  for (var seed = 0; seed < 6; seed++) {
+-    test('everyone ends up with the same, week $seed', () => _week(seed));
++  // To look for something rare, put a bigger number.
++  const weeks = 6;
++  for (var seed = 0; seed < weeks; seed++) {
++    for (final server in [true, false]) {
++      test(
++        '${server ? 'through a server' : 'between phones'}, everyone ends up '
++        'with the same, week $seed',
++        () => _week(seed, server: server),
++      );
++    }
+   }
+ }
+ 
+-Future<void> _week(int seed) async {
++Future<void> _week(int seed, {required bool server}) async {
+   final random = Random(seed);
+   final root = await Directory.systemTemp.createTemp('simulation-');
+   addTearDown(() => root.delete(recursive: true));
+@@ -45,15 +54,25 @@ Future<void> _week(int seed) async {
+   final deleted = <String>{};
+   final away = <_Phone>{};
+   Future<void> sync(_Phone person, {double drops = 0}) async {
+-    try {
+-      await SyncClient(person.store, person.drawings).syncWith(
+-        _Connection(person, hub, random, drops),
+-        isCurrent: () => true,
+-      );
+-    } on SocketException {
+-      // It will sync some other time.
+-    } on SyncInterruptedException {
+-      // The same.
++    final others = server
++        ? [hub]
++        : [
++            for (final other in people)
++              if (other != person && !away.contains(other)) other,
++          ]
++      ..shuffle(random);
++    for (final other in others) {
++      try {
++        // Small parts, so that most syncs take a few.
++        await SyncClient(person.store, person.drawings, partRows: 5).syncWith(
++          _Connection(person, other, random, drops),
++          isCurrent: () => true,
++        );
++      } on SocketException {
++        // It will sync some other time.
++      } on SyncInterruptedException {
++        // The same.
++      }
+     }
+   }
+ 
+@@ -182,7 +201,8 @@ class _Connection implements SyncPeer {
+       jsonDecode(jsonEncode(data)) as Map<String, Object?>;
+ 
+   @override
+-  Future<String> identify() => _travel((_) async => 'hub');
++  Future<String> identify() =>
++      _travel((_) async => (await _to.database.readLocalState('member_id'))!);
+ 
+   @override
+   Future<Map<String, Object?>> negotiate(Map<String, Object?> request) =>

@@ -107,7 +107,11 @@ class DrawingStore {
     if (hashFromSource(imageSrc) == null) return;
     final file = await _fileFor(imageSrc!);
     _checked.remove(file.path);
-    if (await file.exists()) await file.delete();
+    try {
+      await file.delete();
+    } on PathNotFoundException {
+      // Someone else deleted it at the same time.
+    }
   }
 
   String _fileName(String hash, Uint8List bytes) =>

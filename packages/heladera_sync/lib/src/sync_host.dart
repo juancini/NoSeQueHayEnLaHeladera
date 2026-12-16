@@ -27,6 +27,9 @@ class SyncHost {
   final Map<String, _Snapshot> _snapshots = {};
   int _generation = 0;
 
+  /// The last exchange that started. They go one at a time.
+  Future<void> _lastExchange = Future.value();
+
   static const _snapshotLife = Duration(minutes: 5);
 
   /// Forgets what was being negotiated and interrupts what was being exchanged.
@@ -100,17 +103,37 @@ class SyncHost {
     await _images.storeDownloaded(hash, bytes);
   }
 
-  /// Null when it isn't here or [memberId] has no reason to ask for it.
-  Future<Uint8List?> imageFor(String memberId, String hash) async =>
-      _isNegotiated(memberId, hash, (snapshot) => snapshot.uploadToClient)
-          ? _images.readHash(hash)
-          : null;
+  /// Null when [memberId] has no reason to ask for it.
+  Future<Uint8List?> imageFor(String memberId, String hash) async {
+    if (!_isNegotiated(memberId, hash, (snapshot) => snapshot.uploadToClient)) {
+      return null;
+    }
+    // Another device may have deleted its product since the negotiation.
+    return await _images.readHash(hash) ??
+        (throw const SyncInterruptedException());
+  }
 
+  /// Saves what was negotiated.
+  ///
+  /// One at a time, so that an exchange that deletes a drawing can't do it when
+  /// another one has just checked that it is here.
   Future<Map<String, Object?>> exchange(
     String memberId,
     Map<String, Object?> request,
-  ) async {
+  ) {
     final generation = _generation;
+    final exchange =
+        _lastExchange.then((_) => _exchange(memberId, request, generation));
+    _lastExchange = exchange.then((_) {}, onError: (_) {});
+    return exchange;
+  }
+
+  Future<Map<String, Object?>> _exchange(
+    String memberId,
+    Map<String, Object?> request,
+    int generation,
+  ) async {
+    if (generation != _generation) throw const SyncInterruptedException();
     final snapshotId = request['snapshot_id'];
     if (snapshotId is! String) {
       throw const FormatException('An image manifest is required before sync');
@@ -125,10 +148,17 @@ class SyncHost {
     if (jsonEncode(rows) != jsonEncode(snapshot.request)) {
       throw const FormatException('Sync rows differ from image manifest');
     }
-    for (final hash in snapshot.uploadToServer) {
-      if (await _images.readHash(hash) == null) {
-        throw const FormatException('A negotiated image is missing');
-      }
+    // Also the ones that were here and didn't have to travel.
+    final sources = {
+      for (final change in snapshot.request['changes']! as List)
+        if ((change as Map)['table'] == 'product')
+          if ((change['row'] as Map)['image_src'] case final String source)
+            source,
+    };
+    final here = await _images.availableHashes(sources);
+    if (!sources
+        .every((source) => here.contains(_images.hashFromSource(source)))) {
+      throw const SyncInterruptedException();
     }
     if (generation != _generation) throw const SyncInterruptedException();
     final response = await _store.exchange(
@@ -165,7 +195,8 @@ class SyncHost {
   }
 }
 
-/// This device stopped syncing in the middle of a sync. It can be tried again.
+/// Something changed on this device in the middle of a sync. Nothing was saved,
+/// and starting the sync again works.
 class SyncInterruptedException implements Exception {
   const SyncInterruptedException();
 }

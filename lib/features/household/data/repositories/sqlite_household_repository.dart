@@ -72,6 +72,9 @@ class SqliteHouseholdRepository implements HouseholdRepository {
     final memberId = _uuid.v4();
     await _appDatabase.database.transaction((transaction) async {
       await _keepListsAsPrivate(transaction);
+      // How far each sync got was about lists that are no longer here. Coming
+      // back to this household has to start from zero.
+      await transaction.delete('peer');
       await transaction.delete('member');
       await transaction.delete('household');
       await transaction.insert(
