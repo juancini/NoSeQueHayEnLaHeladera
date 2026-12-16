@@ -14,20 +14,29 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// People using the app at random for a while, with connections that drop.
 ///
-/// They only sync through one device that answers and never asks, like the
-/// server. In the end everyone has to see the same, with nothing missing.
+/// In the end everyone has to see the same, with nothing missing, whether they
+/// sync with each other or only through one device that answers and never asks,
+/// like the server.
 void main() {
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
   });
 
-  for (var seed = 0; seed < 6; seed++) {
-    test('everyone ends up with the same, week $seed', () => _week(seed));
+  // To look for something rare, put a bigger number.
+  const weeks = 6;
+  for (var seed = 0; seed < weeks; seed++) {
+    for (final server in [true, false]) {
+      test(
+        '${server ? 'through a server' : 'between phones'}, everyone ends up '
+        'with the same, week $seed',
+        () => _week(seed, server: server),
+      );
+    }
   }
 }
 
-Future<void> _week(int seed) async {
+Future<void> _week(int seed, {required bool server}) async {
   final random = Random(seed);
   final root = await Directory.systemTemp.createTemp('simulation-');
   addTearDown(() => root.delete(recursive: true));
@@ -45,15 +54,25 @@ Future<void> _week(int seed) async {
   final deleted = <String>{};
   final away = <_Phone>{};
   Future<void> sync(_Phone person, {double drops = 0}) async {
-    try {
-      await SyncClient(person.store, person.drawings).syncWith(
-        _Connection(person, hub, random, drops),
-        isCurrent: () => true,
-      );
-    } on SocketException {
-      // It will sync some other time.
-    } on SyncInterruptedException {
-      // The same.
+    final others = server
+        ? [hub]
+        : [
+            for (final other in people)
+              if (other != person && !away.contains(other)) other,
+          ]
+      ..shuffle(random);
+    for (final other in others) {
+      try {
+        // Small parts, so that most syncs take a few.
+        await SyncClient(person.store, person.drawings, partRows: 5).syncWith(
+          _Connection(person, other, random, drops),
+          isCurrent: () => true,
+        );
+      } on SocketException {
+        // It will sync some other time.
+      } on SyncInterruptedException {
+        // The same.
+      }
     }
   }
 
@@ -182,7 +201,8 @@ class _Connection implements SyncPeer {
       jsonDecode(jsonEncode(data)) as Map<String, Object?>;
 
   @override
-  Future<String> identify() => _travel((_) async => 'hub');
+  Future<String> identify() =>
+      _travel((_) async => (await _to.database.readLocalState('member_id'))!);
 
   @override
   Future<Map<String, Object?>> negotiate(Map<String, Object?> request) =>

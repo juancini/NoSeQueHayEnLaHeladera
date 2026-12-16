@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'drawing_store.dart';
@@ -25,22 +24,51 @@ abstract interface class SyncPeer {
   Future<Map<String, Object?>> exchange(Map<String, Object?> request);
 }
 
+/// Something changed in the middle of a sync, on either side. Nothing was left
+/// halfway, and starting the sync again works.
+class SyncInterruptedException implements Exception {
+  const SyncInterruptedException();
+
+  @override
+  String toString() => 'Algo cambió mientras se sincronizaba';
+}
+
 /// The half of a sync that asks. `SyncHost` is the one that answers.
 class SyncClient {
-  const SyncClient(this._store, this._images);
+  const SyncClient(this._store, this._images, {this.partRows = 500});
+
+  /// A household with many products travels in parts of about this many rows.
+  /// If the connection drops, the parts that arrived don't travel again.
+  final int partRows;
 
   final SyncStore _store;
   final DrawingStore _images;
 
-  /// Leaves everything as it was when [isCurrent] stops being true halfway.
+  /// Stops without saving anything else when [isCurrent] stops being true.
   Future<void> syncWith(
     SyncPeer peer, {
     String address = '',
     required bool Function() isCurrent,
   }) async {
     final peerId = await peer.identify();
-    if (!isCurrent()) return;
-    final request = await _store.requestFor(address, peerId: peerId);
+    var more = true;
+    while (more && isCurrent()) {
+      more = await _syncPart(peer, peerId, address, isCurrent);
+    }
+  }
+
+  /// Returns whether something was left for another part, on either side.
+  Future<bool> _syncPart(
+    SyncPeer peer,
+    String peerId,
+    String address,
+    bool Function() isCurrent,
+  ) async {
+    final request = await _store.requestFor(
+      address,
+      peerId: peerId,
+      maxRows: partRows,
+    );
     final available = await _store.availableImageHashes();
     final outgoing = SyncImageNegotiation.withoutMissingImages(
       request['changes'],
@@ -48,7 +76,11 @@ class SyncClient {
       _images,
     );
     request['changes'] = outgoing;
-    request['image_hashes'] = available.toList()..sort();
+    request['max_rows'] = partRows;
+    // Only the drawings these changes need: listing all of them took much more
+    // than the changes. The other end may then offer some that are here.
+    request['image_hashes'] =
+        SyncImageNegotiation.referenced(outgoing, _images).toList()..sort();
 
     final manifest = await peer.negotiate(request);
     final snapshotId = manifest['snapshot_id'];
@@ -74,11 +106,19 @@ class SyncClient {
     for (final hash in toSend) {
       final bytes = await _images.readHash(hash);
       if (bytes == null) {
-        throw HttpException('Falta el dibujo $hash en este dispositivo');
+        // Syncing with another device deleted its product in the meantime.
+        throw const SyncInterruptedException();
       }
       await peer.sendImage(hash, bytes);
     }
+    // Also the ones from a sync that was cut off before saving its changes.
+    final here = await _images.availableHashes([
+      for (final change in incoming)
+        if ((change['row']! as Map)['image_src'] case final String source)
+          source,
+    ]);
     for (final hash in toGet) {
+      if (here.contains(hash)) continue;
       await _images.storeDownloaded(hash, await peer.getImage(hash));
     }
 
@@ -90,12 +130,13 @@ class SyncClient {
         'Las filas sincronizadas no coinciden con la negociación de imágenes',
       );
     }
-    if (!isCurrent()) return;
+    if (!isCurrent()) return false;
     await _store.applyResponse(
       peerId: peerId,
       peerAddress: address,
       response: response,
       sentThrough: request['cursor']! as int,
     );
+    return request['more'] == true || manifest['more'] == true;
   }
 }

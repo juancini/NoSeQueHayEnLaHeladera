@@ -547,7 +547,26 @@ With more than two people, changes relay: A → B, then B → C. A relayed row s
    assigning each changed row a new local `seq`.
 7. In one transaction, update peer cursors to the snapshot positions. The
    server side does the symmetric steps when it receives a sync request.
-Rows received from a peer may be echoed back on the next sync. That's harmless, since merging is idempotent. Optimize later if it matters.
+
+### Keeping it small
+
+What a sync sends depends on what changed, not on how much there is. Without news it
+takes less than 1 KB.
+
+- **`image_hashes` has only the drawings of the changes being sent.** The answer may then
+  offer drawings the phone already has, and it fetches the ones it lacks.
+- **What just arrived doesn't go back.** If nothing else was written since the sync began,
+  both sides know the same, and the cursors move past the new rows (`known_through` says
+  it to the one who asked). A row that ended up different from how it was sent does go
+  back: that is how a lost drawing returns.
+- **Big households travel in parts** of about 500 rows (`max_rows`, and `more` in the
+  answer), each with its own negotiation. If the connection drops, the parts that arrived
+  stay. Lists never wait for their turn, since a product is refused without its list.
+- Older versions don't know these fields and still sync, just not as small.
+
+**A cursor only moves when the other side confirmed it.** An answer can get lost, so
+having sent something is not enough: `since`, in the next question, says how far the
+other one really got.
  
 ## 6. Pairing and security
  
@@ -919,8 +938,8 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
 - Creating a home needs a setup code that only we know, until there are accounts.
 - 20 wrong codes from the same address stop it from trying more for 10 minutes. Old keys
   don't count: a removed phone would block the others on its network.
-- A message can have up to 1 MB and a drawing up to 10 MB, as between phones. A home with
-  some thousands of products doesn't fit in one message yet (step 3a).
+- A message can have up to 1 MB and a drawing up to 10 MB, as between phones. Big homes
+  travel in parts.
 
 ### Steps
 
@@ -930,7 +949,8 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
 | 2a | One exchange for both paths | Done |
 | 2b | Server: homes, invites and keys | Done |
 | 2c | Server: syncing | Done |
-| 3a | The app syncs with the server, and sends big homes in parts | Next |
+| 3a | Small syncs, in parts, that survive dropped connections | Done |
+| | The app syncs with the server | Next |
 | 3b | Connecting the home from its screen | |
 | 4 | The server tells open phones that something changed | |
 | 5 | Online, for our home | |
@@ -979,8 +999,8 @@ sequenceDiagram
   A->>S: GET /sync
   S-->>A: {id of this copy of the home}
   A->>A: Looks up how far it got with that copy
-  A->>S: POST /sync/manifest {since, my changes, the drawings I have}
-  S-->>A: {its changes, which drawings to send, which ones to fetch}
+  A->>S: POST /sync/manifest {since, my changes, their drawings}
+  S-->>A: {its changes, which drawings to send, which ones they need}
   Note over A,S: Nothing has been saved yet
   A->>S: POST /sync/images/... (only the ones the server lacks)
   S-->>A: OK
@@ -990,6 +1010,7 @@ sequenceDiagram
   S->>S: Merges them
   S-->>A: {its changes, how far they go}
   A->>A: Merges them and remembers how far it got
+  Note over A,S: If something was left for another part, again from the manifest
 ```
 
 ### Two phones adding something at once
@@ -1009,13 +1030,13 @@ sequenceDiagram
   S-->>B: nothing new
   A->>S: sync {milk}
   S->>S: Saves milk as change 1
-  S-->>A: done, you are at 0
+  S-->>A: done, you are at 1
   B->>S: sync {bread}
   S->>S: Saves bread as change 2
-  S-->>B: done, you are at 0
-  Note over A,B: Nobody was told of changes 1 and 2, so neither is marked as seen
-  A->>S: next sync, since 0
-  S-->>A: milk, bread
+  S-->>B: done, you are still at 0
+  Note over S,B: The milk got in before Beto's bread, so he can't be at 2 yet
+  A->>S: next sync, since 1
+  S-->>A: bread
   B->>S: next sync, since 0
   S-->>B: milk, bread
 ```

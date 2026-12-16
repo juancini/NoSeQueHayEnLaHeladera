@@ -123,8 +123,13 @@ class DrawingStore {
   }
 
   Future<Uint8List?> _readVerified(File file, String hash) async {
-    if (!await file.exists()) return null;
-    final bytes = await file.readAsBytes();
+    // Looking first if it exists is not enough: it can be deleted in between.
+    final Uint8List bytes;
+    try {
+      bytes = await file.readAsBytes();
+    } on PathNotFoundException {
+      return null;
+    }
     if (sha256.convert(bytes).toString() != hash) return null;
     _checked.add(file.path);
     return bytes;

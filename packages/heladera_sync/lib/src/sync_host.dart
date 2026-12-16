@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'drawing_store.dart';
+import 'sync_client.dart';
 import 'sync_image_negotiation.dart';
 import 'sync_store.dart';
 
@@ -27,6 +28,10 @@ class SyncHost {
   final Map<String, _Snapshot> _snapshots = {};
   int _generation = 0;
 
+  /// Drawings that arrived for an exchange that didn't happen yet. If it gets
+  /// cut off, they don't have to travel again.
+  final Set<String> _received = {};
+
   /// The last exchange that started. They go one at a time.
   Future<void> _lastExchange = Future.value();
 
@@ -36,6 +41,7 @@ class SyncHost {
   void reset() {
     _generation++;
     _snapshots.clear();
+    _received.clear();
   }
 
   /// Says what [memberId] is missing and which drawings have to travel first.
@@ -48,6 +54,11 @@ class SyncHost {
     if (since is! int || since < 0) {
       throw const FormatException('Invalid manifest cursor');
     }
+    // Older versions don't ask for parts, as they wouldn't ask for the next.
+    final maxRows = request['max_rows'];
+    if (maxRows != null && (maxRows is! int || maxRows < 1)) {
+      throw const FormatException('Invalid number of rows');
+    }
     final clientHashes =
         SyncImageNegotiation.readHashes(request['image_hashes']).toSet();
     final clientChanges = SyncImageNegotiation.withoutMissingImages(
@@ -55,7 +66,8 @@ class SyncHost {
       clientHashes,
       _images,
     );
-    final snapshot = await _store.snapshotAfter(since);
+    final snapshot =
+        await _store.snapshotAfter(since, maxRows: maxRows as int?);
     final hostHashes = await _store.availableImageHashes();
     final hostChanges = SyncImageNegotiation.withoutMissingImages(
       snapshot.changes,
@@ -64,7 +76,7 @@ class SyncHost {
     );
     final uploadToServer = SyncImageNegotiation.missingHashes(
       referenced: SyncImageNegotiation.referenced(clientChanges, _images),
-      available: hostHashes,
+      available: {...hostHashes, ..._received},
     );
     final uploadToClient = SyncImageNegotiation.missingHashes(
       referenced: SyncImageNegotiation.referenced(hostChanges, _images),
@@ -74,7 +86,7 @@ class SyncHost {
       List<int>.generate(24, (_) => Random.secure().nextInt(256)),
     );
     _snapshots[snapshotId] = _Snapshot(
-      createdAt: _now(),
+      usedAt: _now(),
       memberId: memberId,
       request: {...request, 'changes': clientChanges},
       changes: hostChanges,
@@ -87,6 +99,7 @@ class SyncHost {
       'snapshot_id': snapshotId,
       'changes': hostChanges,
       'cursor': snapshot.cursor,
+      'more': snapshot.more,
       'upload_to_server': uploadToServer,
       'upload_to_client': uploadToClient,
     };
@@ -101,6 +114,7 @@ class SyncHost {
       throw const FormatException('Image was not requested by a manifest');
     }
     await _images.storeDownloaded(hash, bytes);
+    _received.add(hash);
   }
 
   /// Null when [memberId] has no reason to ask for it.
@@ -155,9 +169,12 @@ class SyncHost {
           if ((change['row'] as Map)['image_src'] case final String source)
             source,
     };
-    final here = await _images.availableHashes(sources);
-    if (!sources
-        .every((source) => here.contains(_images.hashFromSource(source)))) {
+    final needed = {
+      for (final source in sources) _images.hashFromSource(source)
+    };
+    final missing = needed.difference(await _images.availableHashes(sources));
+    if (missing.isNotEmpty) {
+      _received.removeAll(missing);
       throw const SyncInterruptedException();
     }
     if (generation != _generation) throw const SyncInterruptedException();
@@ -168,6 +185,7 @@ class SyncHost {
       responseCursor: snapshot.cursor,
     );
     _snapshots.remove(snapshotId);
+    _received.removeAll(needed);
     return response;
   }
 
@@ -175,16 +193,21 @@ class SyncHost {
     String memberId,
     String hash,
     List<String> Function(_Snapshot snapshot) hashes,
-  ) =>
-      _snapshots.values.any(
-        (snapshot) =>
-            snapshot.memberId == memberId &&
-            !_isExpired(snapshot) &&
-            hashes(snapshot).contains(hash),
-      );
+  ) {
+    for (final snapshot in _snapshots.values) {
+      if (snapshot.memberId == memberId &&
+          !_isExpired(snapshot) &&
+          hashes(snapshot).contains(hash)) {
+        // Many drawings can take longer than a negotiation lasts.
+        snapshot.usedAt = _now();
+        return true;
+      }
+    }
+    return false;
+  }
 
   bool _isExpired(_Snapshot snapshot) =>
-      _now().difference(snapshot.createdAt) > _snapshotLife;
+      _now().difference(snapshot.usedAt) > _snapshotLife;
 
   void _prune() {
     _snapshots.removeWhere((_, snapshot) => _isExpired(snapshot));
@@ -195,16 +218,10 @@ class SyncHost {
   }
 }
 
-/// Something changed on this device in the middle of a sync. Nothing was saved,
-/// and starting the sync again works.
-class SyncInterruptedException implements Exception {
-  const SyncInterruptedException();
-}
-
 /// What was offered to a device, so it gets exactly that.
 class _Snapshot {
-  const _Snapshot({
-    required this.createdAt,
+  _Snapshot({
+    required this.usedAt,
     required this.memberId,
     required this.request,
     required this.changes,
@@ -213,7 +230,7 @@ class _Snapshot {
     required this.uploadToClient,
   });
 
-  final DateTime createdAt;
+  DateTime usedAt;
   final String memberId;
   final Map<String, Object?> request;
   final List<Map<String, Object?>> changes;

@@ -9,7 +9,10 @@ import 'package:no_se_que_hay_en_la_heladera/core/database/app_database.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/drawing_image_storage.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/repositories/sqlite_grocery_repository.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/data/repositories/sqlite_household_repository.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/data/sqlite_list_repository.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shopping_list.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_data_store.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/sync/data/wifi_sync_peer.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Lets a test do something right after looking for drawings, once.
@@ -38,7 +41,8 @@ class _Phone {
   late final groceries =
       SqliteGroceryRepository(database, imageStorage: drawings);
   late final _store = SyncDataStore(database, imageStorage: drawings);
-  late final client = SyncClient(_store, drawings);
+  late final client = SyncClient(_store, drawings, partRows: partRows);
+  int partRows = 500;
   DateTime time = DateTime(2026);
   late final host = SyncHost(_store, drawings, now: () => time);
 
@@ -67,29 +71,61 @@ class _Link implements SyncPeer {
   final _Phone to;
   final List<String> drawingsSent = [];
   final List<String> drawingsReceived = [];
+
+  /// The names of the products in each part, and what travelled in all.
+  final List<List<Object?>> sent = [];
+  final List<List<Object?>> received = [];
+  int bytes = 0;
+
+  /// Breaks the connection before this many drawings.
+  int? maxDrawings;
+  Future<void> Function()? afterNegotiating;
+  void Function()? beforeSending;
   Future<void> Function()? beforeFetching;
   Future<void> Function()? beforeExchange;
   void Function()? duringExchange;
   bool losesTheAnswer = false;
 
-  Map<String, Object?> _travel(Map<String, Object?> data) =>
-      jsonDecode(jsonEncode(data)) as Map<String, Object?>;
+  Map<String, Object?> _travel(Map<String, Object?> data) {
+    final text = jsonEncode(data);
+    bytes += text.length;
+    return jsonDecode(text) as Map<String, Object?>;
+  }
+
+  List<Object?> _names(Map<String, Object?> data) => [
+        for (final change in data['changes']! as List)
+          if ((change as Map)['table'] == 'product')
+            (change['row'] as Map)['name'],
+      ];
+
+  void _countDrawing() {
+    final left = maxDrawings;
+    if (left == 0) throw const SocketException('dropped');
+    if (left != null) maxDrawings = left - 1;
+  }
 
   @override
   Future<String> identify() => to.id;
 
   @override
-  Future<Map<String, Object?>> negotiate(Map<String, Object?> request) async =>
-      _travel(await to.host.negotiate(await from.id, _travel(request)));
+  Future<Map<String, Object?>> negotiate(Map<String, Object?> request) async {
+    final answer =
+        _travel(await to.host.negotiate(await from.id, _travel(request)));
+    await afterNegotiating?.call();
+    return answer;
+  }
 
   @override
   Future<void> sendImage(String hash, Uint8List bytes) async {
+    _countDrawing();
+    beforeSending?.call();
     drawingsSent.add(hash);
     await to.host.receiveImage(await from.id, hash, bytes);
   }
 
   @override
   Future<Uint8List> getImage(String hash) async {
+    _countDrawing();
     drawingsReceived.add(hash);
     await beforeFetching?.call();
     return (await to.host.imageFor(await from.id, hash))!;
@@ -101,6 +137,8 @@ class _Link implements SyncPeer {
     final answering = to.host.exchange(await from.id, _travel(request));
     duringExchange?.call();
     final answer = _travel(await answering);
+    sent.add(_names(request));
+    received.add(_names(answer));
     if (losesTheAnswer) throw const SocketException('lost');
     return answer;
   }
@@ -174,9 +212,10 @@ void main() {
     await ana.syncWith(_Link(from: ana, to: caro));
     expect(await caro.products, {'Leche entera': null});
 
-    // And someone who has it gives it back.
+    // And someone who has it notices, and gives it back the next time.
     await ana.syncWith(_Link(from: ana, to: beto));
     expect(await beto.products, {'Leche entera': milk});
+    await ana.syncWith(_Link(from: ana, to: beto));
     expect(await ana.products, {'Leche entera': milk});
   });
 
@@ -218,6 +257,15 @@ void main() {
     await interrupted(fetching);
     await ana.syncWith(_Link(from: ana, to: beto));
     expect(await ana.products, isEmpty);
+
+    // Or about to send it, and another phone told her to delete it.
+    final salt = await ana.add('Sal', drawing: shared);
+    await interrupted(
+      _Link(from: ana, to: beto)
+        ..afterNegotiating = () => ana.groceries.deleteProduct(salt),
+    );
+    await ana.syncWith(_Link(from: ana, to: beto));
+    expect(await beto.products, isEmpty);
 
     // Ana has the same one, so it doesn't travel, and Beto deletes his.
     final bread = await beto.add('Pan', drawing: shared);
@@ -274,6 +322,193 @@ void main() {
     await ana.syncWith(_Link(from: ana, to: beto));
     expect((await ana.products).keys, ['Leche', 'Pan']);
     expect((await beto.products).keys, ['Leche', 'Pan']);
+  });
+
+  test('syncing without news is small, however many drawings there are',
+      () async {
+    for (var i = 0; i < 40; i++) {
+      await ana.add('Producto $i', drawing: _drawing('$i'));
+    }
+    await ana.syncWith(_Link(from: ana, to: beto));
+    // The size doesn't depend on the household, so this is small for any.
+    final quiet = _Link(from: ana, to: beto);
+    await ana.syncWith(quiet);
+    expect(quiet.bytes, lessThan(1024));
+
+    await beto.add('Pan', drawing: _drawing('pan'));
+    final news = _Link(from: ana, to: beto);
+    await ana.syncWith(news);
+    expect(news.bytes, lessThan(3 * 1024));
+    expect(await ana.products, await beto.products);
+  });
+
+  test('nobody gets back what they just sent', () async {
+    for (final name in ['Leche', 'Pan', 'Sal']) {
+      await ana.add(name);
+    }
+    final first = _Link(from: ana, to: beto);
+    await ana.syncWith(first);
+    expect(first.sent, [
+      ['Leche', 'Pan', 'Sal'],
+    ]);
+    for (final (from, to) in [(ana, beto), (beto, ana), (ana, beto)]) {
+      final next = _Link(from: from, to: to);
+      await from.syncWith(next);
+      expect([next.sent.single, next.received.single], [isEmpty, isEmpty]);
+    }
+
+    // Nor what they have just received.
+    await beto.add('Yerba');
+    final second = _Link(from: ana, to: beto);
+    await ana.syncWith(second);
+    expect(second.received.single, ['Yerba']);
+    final third = _Link(from: ana, to: beto);
+    await ana.syncWith(third);
+    expect([third.sent.single, third.received.single], [isEmpty, isEmpty]);
+
+    // Someone else still gets it from whoever received it.
+    final caro = await open('caro');
+    await caro.households
+        .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
+    final relayed = _Link(from: caro, to: beto);
+    await caro.syncWith(relayed);
+    expect(relayed.received.single, ['Leche', 'Pan', 'Sal', 'Yerba']);
+  });
+
+  test('what happens during a sync is not taken for something known', () async {
+    final milk = await ana.add('Leche');
+    await ana.syncWith(_Link(from: ana, to: beto));
+
+    // Both add something after saying what they had.
+    await ana.groceries.markBought(milk);
+    await ana.syncWith(
+      _Link(from: ana, to: beto)
+        ..beforeExchange = () async {
+          await ana.add('De Ana');
+          await beto.add('De Beto');
+        },
+    );
+    expect((await ana.products).keys, isNot(contains('De Beto')));
+    await ana.syncWith(_Link(from: ana, to: beto));
+    expect((await ana.products).keys, ['De Ana', 'De Beto', 'Leche']);
+    expect((await beto.products).keys, ['De Ana', 'De Beto', 'Leche']);
+  });
+
+  test('a big household travels in parts, and goes on where it was', () async {
+    ana.partRows = beto.partRows = 10;
+    // Beto has more, so he still has parts left when Ana has none.
+    final lists = SqliteListRepository(ana.database);
+    final pharmacy = await lists.createList(
+      'Farmacia',
+      color: ListColor.blue,
+      shared: true,
+      restocks: true,
+    );
+    for (var i = 0; i < 14; i++) {
+      await ana.groceries.addProduct(pharmacy.id, 'A$i', 5);
+    }
+    for (var i = 0; i < 35; i++) {
+      await beto.add('B$i');
+    }
+    // Ana's list changes after its products, and has to arrive before them.
+    await lists.renameList(pharmacy.id, 'Botiquín');
+
+    var parts = 0;
+    final first = _Link(from: ana, to: beto)
+      ..beforeExchange = () async {
+        if (++parts == 2) throw const SocketException('dropped');
+      };
+    await expectLater(ana.syncWith(first), throwsA(isA<SocketException>()));
+    expect(first.sent, hasLength(1));
+    final arrived = first.sent.single.toSet();
+    expect(arrived, isNotEmpty);
+
+    final second = _Link(from: ana, to: beto);
+    await ana.syncWith(second);
+    final rest = second.sent.expand((names) => names).toSet();
+    expect(rest.intersection(arrived), isEmpty);
+    for (final part in [...first.sent, ...second.sent, ...second.received]) {
+      expect(part.length, lessThanOrEqualTo(10));
+    }
+    expect(await ana.products, hasLength(49));
+    expect(await beto.products, await ana.products);
+    expect(
+      (await SqliteListRepository(beto.database).watchLists().first)
+          .map((list) => list.name),
+      ['Súper', 'Botiquín'],
+    );
+
+    // Someone new gets all of it at once, and has nothing to send back.
+    final caro = await open('caro')
+      ..partRows = 10;
+    await caro.households
+        .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
+    final joining = _Link(from: caro, to: beto);
+    await caro.syncWith(joining);
+    expect(await caro.products, await beto.products);
+    expect(joining.received.length, greaterThan(4));
+    expect(joining.sent.expand((names) => names), isEmpty);
+  });
+
+  test('drawings that arrived before a cut do not travel again', () async {
+    for (var i = 0; i < 6; i++) {
+      await ana.add('A$i', drawing: _drawing('a$i'));
+      await beto.add('B$i', drawing: _drawing('b$i'));
+    }
+    final sent = <String>[];
+    final received = <String>[];
+    for (final drawings in [4, 5, null]) {
+      final link = _Link(from: ana, to: beto)..maxDrawings = drawings;
+      await ana.syncWith(link).onError<SocketException>((_, __) {});
+      sent.addAll(link.drawingsSent);
+      received.addAll(link.drawingsReceived);
+    }
+    expect([sent.length, received.length], [6, 6]);
+    expect(await ana.products, hasLength(12));
+    expect(await beto.products, await ana.products);
+    expect((await beto.products).values, everyElement(isNotNull));
+  });
+
+  test('a drawing that arrived and then went missing is asked for again',
+      () async {
+    final milk = _drawing('leche');
+    await ana.add('Leche', drawing: milk);
+    final cut = _Link(from: ana, to: beto)
+      ..beforeExchange = () async => throw const SocketException('dropped');
+    await expectLater(ana.syncWith(cut), throwsA(isA<SocketException>()));
+    final row = (await ana.database.database.query('product')).single;
+    await beto.drawings.delete(row['image_src']! as String);
+
+    await expectLater(
+      ana.syncWith(_Link(from: ana, to: beto)),
+      throwsA(isA<SyncInterruptedException>()),
+    );
+    await ana.syncWith(_Link(from: ana, to: beto));
+    expect(await beto.products, {'Leche': milk});
+  });
+
+  test('a slow connection can take longer than a negotiation lasts', () async {
+    for (var i = 0; i < 6; i++) {
+      await ana.add('A$i', drawing: _drawing('$i'));
+    }
+    final slow = _Link(from: ana, to: beto)
+      ..beforeSending =
+          () => beto.time = beto.time.add(const Duration(minutes: 2));
+    await ana.syncWith(slow);
+    expect(await beto.products, hasLength(6));
+  });
+
+  test('an answer that got lost is not taken for known by the other one',
+      () async {
+    await beto.add('Pan');
+    await expectLater(
+      ana.syncWith(_Link(from: ana, to: beto)..losesTheAnswer = true),
+      throwsA(isA<SocketException>()),
+    );
+    // Beto believes that Ana has it, so he doesn't mention it.
+    await beto.syncWith(_Link(from: beto, to: ana));
+    await ana.syncWith(_Link(from: ana, to: beto));
+    expect((await ana.products).keys, ['Pan']);
   });
 
   test('stopping halfway changes nothing on the phone that asked', () async {
@@ -367,6 +602,18 @@ void main() {
       beto.host.exchange(await ana.id, offer),
       throwsFormatException,
     );
+  });
+
+  test('the app tries again by itself when trying again helps', () {
+    for (final (error, retries) in [
+      (const SocketException('x'), true),
+      (const HttpException('x (503)'), true),
+      (const SyncInterruptedException(), true),
+      (const FormatException('x'), false),
+      (const SyncAuthenticationException(), false),
+    ]) {
+      expect(WifiSyncPeer.isRetryable(error), retries, reason: '$error');
+    }
   });
 
   test('signatures only check with the same secret, content and time', () {

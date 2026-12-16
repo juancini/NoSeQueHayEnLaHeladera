@@ -212,6 +212,7 @@ class WifiSyncPeer implements SyncPeer {
   static bool isRetryable(Object error) =>
       error is SocketException ||
       error is TimeoutException ||
+      error is SyncInterruptedException ||
       (error is HttpException &&
           RegExp(r'\(5\d{2}\)$').hasMatch(error.message));
 

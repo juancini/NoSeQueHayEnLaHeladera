@@ -4,6 +4,13 @@ import 'drawing_store.dart';
 import 'household_database.dart';
 import 'sync_merge_engine.dart';
 
+/// Changes up to [cursor]. With [more], there are others after it.
+typedef ChangesPart = ({
+  int cursor,
+  List<Map<String, Object?>> changes,
+  bool more,
+});
+
 /// Reads what another device doesn't know yet and merges what it sends.
 class SyncStore {
   SyncStore(this._appDatabase, {required DrawingStore imageStorage})
@@ -37,9 +44,12 @@ class SyncStore {
     return rows.isEmpty ? null : rows.first['id'] as String?;
   }
 
+  /// What to ask a device, with at most about [maxRows] changes for it. When
+  /// some were left for later, `more` is true.
   Future<Map<String, Object?>> requestFor(
     String peerAddress, {
     String? peerId,
+    int? maxRows,
   }) async {
     return _appDatabase.database.transaction((transaction) async {
       final peerRows = await transaction.query(
@@ -52,43 +62,29 @@ class SyncStore {
           peerRows.isEmpty ? const <String, Object?>{} : peerRows.first;
       final pullCursor = peer['pull_cursor'] as int? ?? 0;
       final pushCursor = peer['push_cursor'] as int? ?? 0;
-      final cursor = await _currentSequence(transaction);
-      final changes = await _changesAfter(
-        pushCursor,
-        throughSequence: cursor,
-        executor: transaction,
-      );
+      final part = await _changesAfter(transaction, pushCursor, maxRows);
       return {
         'since': pullCursor,
-        'cursor': cursor,
-        'changes': changes,
+        'cursor': part.cursor,
+        'changes': part.changes,
+        'more': part.more,
       };
     });
   }
 
-  Future<({int cursor, List<Map<String, Object?>> changes})> snapshotAfter(
-    int since,
-  ) async {
+  /// What changed here after [since], or the first [maxRows] or so.
+  Future<ChangesPart> snapshotAfter(int since, {int? maxRows}) async {
     return _appDatabase.database.transaction((transaction) async {
-      final cursor = await _currentSequence(transaction);
-      if (since > cursor) {
+      if (since > await _currentSequence(transaction)) {
         throw const FormatException('since cursor is ahead of this device');
       }
-      return (
-        cursor: cursor,
-        changes: await _changesAfter(
-          since,
-          throughSequence: cursor,
-          executor: transaction,
-        ),
-      );
+      return _changesAfter(transaction, since, maxRows);
     });
   }
 
   Future<Map<String, Object?>> exchange(
     String senderId,
-    Map<String, Object?> request,
-    {
+    Map<String, Object?> request, {
     required List<Map<String, Object?>> responseChanges,
     required int responseCursor,
   }) async {
@@ -96,6 +92,7 @@ class SyncStore {
     final senderCursor = _nonNegativeInt(request['cursor'], 'cursor');
     final changes = _readChangeList(request['changes']);
     final cleanupImages = <String>{};
+    var senderKnows = responseCursor;
     await _appDatabase.database.transaction((transaction) async {
       final currentSequence = await _currentSequence(transaction);
       if (since > currentSequence) {
@@ -104,7 +101,11 @@ class SyncStore {
       if (responseCursor > currentSequence) {
         throw const FormatException('Snapshot cursor is ahead of this device');
       }
-      await _applyChanges(transaction, changes, cleanupImages);
+      final knownThrough =
+          await _applyChanges(transaction, changes, cleanupImages);
+      // If nothing else changed here since the answer was prepared, what was
+      // just saved came from the sender, who doesn't need it back.
+      if (currentSequence == responseCursor) senderKnows = knownThrough;
       final peerRows = await transaction.query(
         'peer',
         where: 'member_id = ?',
@@ -119,8 +120,12 @@ class SyncStore {
           'member_id': senderId,
           'pull_cursor':
               _maxInt(oldPeer['pull_cursor'] as int? ?? 0, senderCursor),
-          'push_cursor':
-              _maxInt(oldPeer['push_cursor'] as int? ?? 0, responseCursor),
+          // The answer can get lost, so what is in it doesn't count yet. The
+          // next question says how far the sender really got.
+          'push_cursor': _maxInt(
+            oldPeer['push_cursor'] as int? ?? 0,
+            since == responseCursor ? senderKnows : since,
+          ),
           'address': oldPeer['address'],
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
@@ -129,7 +134,12 @@ class SyncStore {
     });
     _appDatabase.notifyChanged(local: false);
     await _cleanupAfterTransaction(cleanupImages);
-    return {'changes': responseChanges, 'cursor': responseCursor};
+    return {
+      'changes': responseChanges,
+      'cursor': responseCursor,
+      // Older versions don't look at it, and get their own changes back once.
+      'known_through': senderKnows,
+    };
   }
 
   Future<void> applyResponse({
@@ -139,10 +149,14 @@ class SyncStore {
     required int sentThrough,
   }) async {
     final cursor = _nonNegativeInt(response['cursor'], 'cursor');
+    final knownThrough =
+        _nonNegativeInt(response['known_through'] ?? cursor, 'known_through');
     final changes = _readChangeList(response['changes']);
     final cleanupImages = <String>{};
     await _appDatabase.database.transaction((transaction) async {
-      await _applyChanges(transaction, changes, cleanupImages);
+      final currentSequence = await _currentSequence(transaction);
+      final peerKnows =
+          await _applyChanges(transaction, changes, cleanupImages);
       final rows = await transaction.query(
         'peer',
         where: 'member_id = ?',
@@ -156,11 +170,12 @@ class SyncStore {
           'member_id': peerId,
           'pull_cursor': _maxInt(
             oldPeer['pull_cursor'] as int? ?? 0,
-            cursor,
+            _maxInt(cursor, knownThrough),
           ),
           'push_cursor': _maxInt(
             oldPeer['push_cursor'] as int? ?? 0,
-            sentThrough,
+            // The same as in [exchange]: what just arrived doesn't go back.
+            currentSequence == sentThrough ? peerKnows : sentThrough,
           ),
           'address': peerAddress,
         },
@@ -194,65 +209,66 @@ class SyncStore {
     );
   }
 
-  Future<List<Map<String, Object?>>> _changesAfter(
-    int sequence, {
-    int? throughSequence,
-    DatabaseExecutor? executor,
-  }) async {
-    final db = executor ?? _appDatabase.database;
-    final households = await db.query('household', limit: 1);
-    if (households.isEmpty) return [];
-    final householdId = households.first['id'] as String;
-    final range = throughSequence == null ? 'seq > ?' : 'seq > ? AND seq <= ?';
-    final rangeArgs = [
-      sequence,
-      if (throughSequence != null) throughSequence,
-    ];
+  Future<ChangesPart> _changesAfter(
+    Transaction transaction,
+    int sequence,
+    int? maxRows,
+  ) async {
+    final current = await _currentSequence(transaction);
+    final householdId = await _householdId(transaction);
+    if (householdId == null) {
+      return (
+        cursor: current,
+        changes: const <Map<String, Object?>>[],
+        more: false,
+      );
+    }
     // Everything starts from the lists of the household, so private lists and
     // their products can't get here.
-    final lists = await db.query(
+    final lists = await transaction.query(
       'list',
-      where: 'household_id = ? AND $range',
-      whereArgs: [householdId, ...rangeArgs],
-      orderBy: 'seq ASC',
+      where: 'household_id = ? AND seq > ?',
+      whereArgs: [householdId, sequence],
     );
-    final products = await db.query(
+    final products = await transaction.query(
       'product',
-      where: '$_isShared AND $range',
-      whereArgs: [householdId, ...rangeArgs],
+      where: '$_isShared AND seq > ?',
+      whereArgs: [householdId, sequence],
       orderBy: 'seq ASC',
+      limit: maxRows == null ? null : maxRows + 1,
     );
-    final members = await db.query(
+    final members = await transaction.query(
       'member',
-      where: throughSequence == null
-          ? 'household_id = ? AND seq > ?'
-          : 'household_id = ? AND seq > ? AND seq <= ?',
-      whereArgs: throughSequence == null
-          ? [householdId, sequence]
-          : [householdId, sequence, throughSequence],
+      where: 'household_id = ? AND seq > ?',
+      whereArgs: [householdId, sequence],
       orderBy: 'seq ASC',
+      limit: maxRows == null ? null : maxRows + 1,
     );
-    final changes = <(int, Map<String, Object?>)>[
-      for (final row in lists)
-        (row['seq'] as int, {'table': 'list', 'row': _withoutSequence(row)}),
-      for (final row in products)
-        (
-          row['seq'] as int,
-          {
-            'table': 'product',
-            'row': _withoutSequence(row)..remove('household_id'),
-          },
-        ),
-      for (final row in members)
-        (row['seq'] as int, {'table': 'member', 'row': _withoutSequence(row)}),
-    ];
-    changes.sort((a, b) => a.$1.compareTo(b.$1));
-    return changes.map((entry) => entry.$2).toList();
-  }
-
-  Map<String, Object?> _withoutSequence(Map<String, Object?> row) {
-    final copy = Map<String, Object?>.from(row)..remove('seq');
-    return copy;
+    final rows = [
+      for (final row in lists) ('list', row),
+      for (final row in products) ('product', row),
+      for (final row in members) ('member', row),
+    ]..sort((a, b) => (a.$2['seq']! as int).compareTo(b.$2['seq']! as int));
+    final more = maxRows != null && rows.length > maxRows;
+    final cursor = more ? rows[maxRows - 1].$2['seq']! as int : current;
+    return (
+      cursor: cursor,
+      changes: [
+        for (final (table, row) in rows)
+          // A product is refused when its list hasn't arrived, and a list can
+          // have changed after its products. So lists never wait.
+          if (table == 'list' || (row['seq']! as int) <= cursor)
+            {
+              'table': table,
+              'row': {...row}
+                ..remove('seq')
+                ..removeWhere(
+                  (column, _) => table == 'product' && column == 'household_id',
+                ),
+            },
+      ],
+      more: more,
+    );
   }
 
   List<Map<String, Object?>> _readChangeList(Object? value) {
@@ -270,7 +286,9 @@ class SyncStore {
     }).toList();
   }
 
-  Future<void> _applyChanges(
+  /// Returns up to which sequence number the sender knows everything written
+  /// here: all of it, or up to the first row that didn't end up as it was sent.
+  Future<int> _applyChanges(
     Transaction transaction,
     List<Map<String, Object?>> changes,
     Set<String> cleanupImages,
@@ -282,13 +300,15 @@ class SyncStore {
     // Products need their list to be here already.
     final lists = changes.where((change) => change['table'] == 'list');
     final others = changes.where((change) => change['table'] != 'list');
+    var knownThrough = await _currentSequence(transaction);
+    var asSent = true;
     for (final change in [...lists, ...others]) {
       final incoming = change['row']! as Map<String, Object?>;
       switch (change['table']) {
         case 'list':
           await _applyList(transaction, currentHouseholdId, incoming);
         case 'product':
-          await _applyProduct(
+          asSent &= await _applyProduct(
             transaction,
             currentHouseholdId,
             incoming,
@@ -299,7 +319,9 @@ class SyncStore {
         default:
           throw const FormatException('Unsupported sync table');
       }
+      if (asSent) knownThrough = await _currentSequence(transaction);
     }
+    return knownThrough;
   }
 
   Future<void> _applyList(
@@ -370,7 +392,8 @@ class SyncStore {
     return rows.isNotEmpty;
   }
 
-  Future<void> _applyProduct(
+  /// Returns whether the sender knows what this device has now.
+  Future<bool> _applyProduct(
     Transaction transaction,
     String householdId,
     Map<String, Object?> source,
@@ -403,13 +426,15 @@ class SyncStore {
     for (final image in [existing?['image_src'], incoming['image_src']]) {
       if (image is String && image != mergedImage) cleanupImages.add(image);
     }
-    if (existing != null && _sameProduct(existing, merged)) return;
+    // It has its own sequence number already, so it isn't forgotten.
+    if (existing != null && _sameProduct(existing, merged)) return true;
     final sequence = await _appDatabase.nextSequence(transaction);
     await transaction.insert(
       'product',
       {...merged, 'seq': sequence},
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    return _sameProduct(incoming, merged);
   }
 
   Map<String, Object?> _validatedProduct(Map<String, Object?> row) {
@@ -426,7 +451,8 @@ class SyncStore {
         !_isNullableInt(row['deleted_at']) ||
         !_isNullableInt(row['image_updated_at']) ||
         (row['image_src'] != null &&
-            _imageStorage.hashFromSource(row['image_src'] as String?) == null)) {
+            _imageStorage.hashFromSource(row['image_src'] as String?) ==
+                null)) {
       throw const FormatException('Invalid product row');
     }
     return {

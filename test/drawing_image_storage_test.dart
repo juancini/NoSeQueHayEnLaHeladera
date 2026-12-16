@@ -72,6 +72,18 @@ void main() {
     expect(await reopened.read(imageSrc), bytes);
   });
 
+  test('a drawing can be deleted while it is being read', () async {
+    for (var i = 0; i < 100; i++) {
+      final bytes = Uint8List.fromList([1, 2, i]);
+      final imageSrc = await storage.save(bytes);
+      final reads = [for (var j = 0; j < 4; j++) storage.read(imageSrc)];
+      await storage.delete(imageSrc);
+      for (final read in await Future.wait(reads)) {
+        expect(read, anyOf(isNull, bytes));
+      }
+    }
+  });
+
   test('deleting a drawing twice at once is fine', () async {
     final imageSrc = await storage.save(Uint8List.fromList([1, 2, 3]));
     await Future.wait([storage.delete(imageSrc), storage.delete(imageSrc)]);
