@@ -26,6 +26,7 @@ class _Server {
   static Future<_Server> start(
     Directory data, {
     String setupCode = _setupCode,
+    String? emails,
   }) async {
     final process = await Process.start(
       _dart,
@@ -34,6 +35,7 @@ class _Server {
         'HELADERA_DATA': data.path,
         'HELADERA_SETUP_CODE': setupCode,
         'PORT': '0',
+        if (emails != null) 'HELADERA_EMAIL': emails,
       },
     );
     // Whatever happens in the test, it doesn't stay open.
@@ -143,6 +145,44 @@ void main() {
     await expectLater(
       _Server.start(data, setupCode: 'short'),
       throwsA(contains('al menos 16 caracteres')),
+    );
+  });
+
+  test('signs in with the code that it shows', () async {
+    final server = await _Server.start(data, emails: 'console');
+    Future<int> post(String path, Map<String, Object?> data) async {
+      final request = await client.postUrl(server.address.resolve(path));
+      request.write(jsonEncode(data));
+      final response = await request.close();
+      await response.drain<void>();
+      return response.statusCode;
+    }
+
+    const email = 'ana@example.com';
+    expect(await post('/account/code', {'email': email}), 200);
+    String? code;
+    for (var i = 0; i < 200 && code == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      code = RegExp(r'Código para entrar: (\d{6})')
+          .firstMatch(server.output)
+          ?.group(1);
+    }
+    final key = base64UrlEncode(List.filled(32, 1));
+    expect(
+      await post(
+        '/account/sign-in',
+        {'email': email, 'code': code, 'key': key},
+      ),
+      200,
+    );
+    expect(server.output, isNot(contains(email)));
+    expect(await server.stop(), 0, reason: server.output);
+  });
+
+  test('does not start if it is not clear how to send emails', () async {
+    await expectLater(
+      _Server.start(data, emails: 'resend'),
+      throwsA(contains('HELADERA_EMAIL_KEY')),
     );
   });
 

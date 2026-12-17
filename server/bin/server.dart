@@ -44,6 +44,8 @@ Future<void> _serve(Directory data) async {
     exit(64);
   }
 
+  final emails = _emailsFrom(environment);
+
   await data.create(recursive: true);
   final registry = await Registry.open(
     databaseFactoryFfi,
@@ -57,6 +59,7 @@ Future<void> _serve(Directory data) async {
   final heladera = HeladeraServer(
     registry,
     homes,
+    emails: emails,
     setupCode: setupCode,
     addressOf: addressHeader == null
         ? HeladeraServer.connectionAddress
@@ -88,6 +91,31 @@ Future<void> _serve(Directory data) async {
   await homes.close();
   await registry.close();
   exit(0);
+}
+
+/// Null when nothing says how to send them, and then nobody can sign in.
+EmailSender? _emailsFrom(Map<String, String> environment) {
+  final key = environment['HELADERA_EMAIL_KEY'];
+  final from = environment['HELADERA_EMAIL_FROM'];
+  switch (environment['HELADERA_EMAIL']) {
+    case null:
+      stdout.writeln('Sin HELADERA_EMAIL nadie puede entrar con su cuenta.');
+      return null;
+    case 'console':
+      stdout.writeln(
+        'Los códigos para entrar se muestran acá. Es solo para probar: quien los '
+        've puede entrar como cualquiera.',
+      );
+      return ConsoleEmails(stdout.writeln);
+    case 'resend' when key != null && from != null:
+      return ResendEmails(key: key, from: from);
+    default:
+      stderr.writeln(
+        'HELADERA_EMAIL puede ser console, o resend con HELADERA_EMAIL_KEY y '
+        'HELADERA_EMAIL_FROM.',
+      );
+      exit(64);
+  }
 }
 
 /// Whether this program can work where it is, above all with SQLite. Building the

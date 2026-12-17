@@ -30,13 +30,23 @@ proyecto, no desde `server/`.
    fly secrets set HELADERA_SETUP_CODE='...' --config server/fly.toml
    ```
 
-5. Subilo. La única máquina es a propósito, porque el disco es de una sola:
+5. Cuando tengas un dominio y una cuenta en el servicio de emails, agregá cómo mandar los
+   códigos para entrar:
+
+   ```sh
+   fly secrets set HELADERA_EMAIL=resend HELADERA_EMAIL_KEY='...' \
+     HELADERA_EMAIL_FROM='heladerApp <hola@tudominio.com>' --config server/fly.toml
+   ```
+
+   Nunca uses `console` en internet: muestra los códigos en el registro.
+
+6. Subilo. La única máquina es a propósito, porque el disco es de una sola:
 
    ```sh
    fly deploy . --config server/fly.toml --dockerfile server/Dockerfile --ha=false
    ```
 
-6. Abrí `https://EL-NOMBRE.fly.dev/health`. Tiene que decir `{"ok":true}`.
+7. Abrí `https://EL-NOMBRE.fly.dev/health`. Tiene que decir `{"ok":true}`.
 
 ## La app
 

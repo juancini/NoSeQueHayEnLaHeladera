@@ -57,6 +57,13 @@ class News {
     }
   }
 
+  /// For a home that no longer exists.
+  void closeHome(String homeId) {
+    for (final listener in [...?_homes.remove(homeId)?.values]) {
+      unawaited(listener.close());
+    }
+  }
+
   Future<void> close() async {
     _heartbeat.cancel();
     final listeners = [

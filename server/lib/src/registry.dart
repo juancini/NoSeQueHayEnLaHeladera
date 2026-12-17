@@ -1,10 +1,27 @@
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart';
 import 'package:sqflite_common/sqlite_api.dart';
 
+import 'accounts.dart';
+import 'central_database.dart';
 import 'refusal.dart';
+
+/// Whose a home is, and what its owner needs to bring it back on a new phone.
+class HomeOwnership {
+  const HomeOwnership({
+    required this.account,
+    required this.name,
+    required this.wifiSecret,
+  });
+
+  final SignedInAccount account;
+  final String name;
+
+  /// What phones of the home use to sync over wifi. It is only good on their own
+  /// network, and the server can already read the shared lists.
+  final String wifiSecret;
+}
 
 /// A phone that showed a valid key.
 class ConnectedPhone {
@@ -35,43 +52,10 @@ class Registry {
     String path, {
     DateTime Function() now = DateTime.now,
   }) async =>
-      Registry(
-        await factory.openDatabase(
-          path,
-          options: OpenDatabaseOptions(version: 1, onCreate: _create),
-        ),
-        now: now,
-      );
+      Registry(await openCentralDatabase(factory, path), now: now);
 
-  static Future<void> _create(Database db, int version) async {
-    await db.execute('''
-      CREATE TABLE home (
-        id TEXT PRIMARY KEY,
-        created_at INTEGER NOT NULL
-      )
-    ''');
-    await db.execute('''
-      CREATE TABLE phone (
-        home_id TEXT NOT NULL REFERENCES home(id),
-        member_id TEXT NOT NULL,
-        key_hash TEXT NOT NULL UNIQUE,
-        added_at INTEGER NOT NULL,
-        last_seen_at INTEGER NOT NULL,
-        removed_at INTEGER,
-        PRIMARY KEY (home_id, member_id)
-      )
-    ''');
-    await db.execute('''
-      CREATE TABLE invite (
-        code_hash TEXT PRIMARY KEY,
-        home_id TEXT NOT NULL REFERENCES home(id),
-        made_by TEXT NOT NULL,
-        expires_at INTEGER NOT NULL,
-        used_at INTEGER,
-        used_by_key_hash TEXT
-      )
-    ''');
-  }
+  /// The people who own the homes.
+  late final accounts = Accounts(_database, now: _now);
 
   Future<void> close() => _database.close();
 
@@ -84,6 +68,7 @@ class Registry {
     required String homeId,
     required String memberId,
     required String key,
+    HomeOwnership? ownership,
   }) =>
       _database.transaction((transaction) async {
         final homes = await transaction.query(
@@ -93,12 +78,62 @@ class Registry {
           limit: 1,
         );
         if (homes.isNotEmpty) {
-          if (await _isConnected(transaction, homeId, memberId, key)) return;
-          throw const Refusal(409, 'home_exists');
+          if (!await _isConnected(transaction, homeId, memberId, key)) {
+            throw const Refusal(409, 'home_exists');
+          }
+        } else {
+          await transaction
+              .insert('home', {'id': homeId, 'created_at': _millis});
+          await _addPhone(transaction, homeId, memberId, key);
         }
-        await transaction.insert('home', {'id': homeId, 'created_at': _millis});
-        await _addPhone(transaction, homeId, memberId, key);
+        if (ownership != null) await _own(transaction, homeId, ownership);
       });
+
+  /// Gives the home of [phone] an owner, if it has none.
+  Future<void> linkHome(ConnectedPhone phone, HomeOwnership ownership) =>
+      _database.transaction(
+        (transaction) => _own(transaction, phone.homeId, ownership),
+      );
+
+  Future<void> _own(
+    Transaction transaction,
+    String homeId,
+    HomeOwnership ownership,
+  ) async {
+    final account = ownership.account.id;
+    final home = (await transaction.query(
+      'home',
+      where: 'id = ?',
+      whereArgs: [homeId],
+      limit: 1,
+    ))
+        .single;
+    final owner = home['owner_id'];
+    if (owner != null && owner != account) {
+      throw const Refusal(409, 'home_owned');
+    }
+    if (owner == null) {
+      final owned = await transaction.query(
+        'home',
+        columns: ['id'],
+        where: 'owner_id = ?',
+        whereArgs: [account],
+      );
+      if (owned.length >= Accounts.maxHomes) {
+        throw const Refusal(403, 'too_many_homes');
+      }
+    }
+    await transaction.update(
+      'home',
+      {
+        'owner_id': account,
+        'name': ownership.name,
+        'wifi_secret': ownership.wifiSecret,
+      },
+      where: 'id = ?',
+      whereArgs: [homeId],
+    );
+  }
 
   /// A code that lets one more phone into the home of [phone].
   Future<({String code, DateTime expiresAt})> createInvite(
@@ -111,7 +146,7 @@ class Registry {
     final expiresAt = _now().add(inviteLife);
     await _database.transaction((transaction) async {
       await transaction.insert('invite', {
-        'code_hash': _fingerprint(code),
+        'code_hash': fingerprint(code),
         'home_id': phone.homeId,
         'made_by': phone.memberId,
         'expires_at': expiresAt.millisecondsSinceEpoch,
@@ -134,7 +169,7 @@ class Registry {
     required String key,
   }) =>
       _database.transaction((transaction) async {
-        final codeHash = _fingerprint(code);
+        final codeHash = fingerprint(code);
         final invites = await transaction.query(
           'invite',
           where: 'code_hash = ?',
@@ -147,7 +182,7 @@ class Registry {
         final isConnected =
             await _isConnected(transaction, homeId, memberId, key);
         if (invite['used_at'] != null) {
-          if (isConnected && invite['used_by_key_hash'] == _fingerprint(key)) {
+          if (isConnected && invite['used_by_key_hash'] == fingerprint(key)) {
             return homeId;
           }
           throw const Refusal(410, 'invite_used');
@@ -160,7 +195,7 @@ class Registry {
         await _addPhone(transaction, homeId, memberId, key);
         await transaction.update(
           'invite',
-          {'used_at': _millis, 'used_by_key_hash': _fingerprint(key)},
+          {'used_at': _millis, 'used_by_key_hash': fingerprint(key)},
           where: 'code_hash = ?',
           whereArgs: [codeHash],
         );
@@ -172,7 +207,7 @@ class Registry {
     final rows = await _database.query(
       'phone',
       where: 'key_hash = ? AND removed_at IS NULL',
-      whereArgs: [_fingerprint(key)],
+      whereArgs: [fingerprint(key)],
       limit: 1,
     );
     if (rows.isEmpty) return null;
@@ -183,7 +218,7 @@ class Registry {
         'phone',
         {'last_seen_at': _millis},
         where: 'key_hash = ?',
-        whereArgs: [_fingerprint(key)],
+        whereArgs: [fingerprint(key)],
       );
     }
     return ConnectedPhone(
@@ -210,7 +245,7 @@ class Registry {
       'phone',
       where: 'home_id = ? AND member_id = ? AND key_hash = ? '
           'AND removed_at IS NULL',
-      whereArgs: [homeId, memberId, _fingerprint(key)],
+      whereArgs: [homeId, memberId, fingerprint(key)],
       limit: 1,
     );
     return rows.isNotEmpty;
@@ -227,7 +262,7 @@ class Registry {
       'phone',
       where: '(home_id = ? AND member_id = ? AND removed_at IS NULL) '
           'OR key_hash = ?',
-      whereArgs: [homeId, memberId, _fingerprint(key)],
+      whereArgs: [homeId, memberId, fingerprint(key)],
       limit: 1,
     );
     if (taken.isNotEmpty) throw const Refusal(409, 'phone_exists');
@@ -243,7 +278,7 @@ class Registry {
         {
           'home_id': homeId,
           'member_id': memberId,
-          'key_hash': _fingerprint(key),
+          'key_hash': fingerprint(key),
           'added_at': _millis,
           'last_seen_at': _millis,
           'removed_at': null,
@@ -252,7 +287,4 @@ class Registry {
   }
 
   int get _millis => _now().millisecondsSinceEpoch;
-
-  static String _fingerprint(String secret) =>
-      sha256.convert(utf8.encode(secret)).toString();
 }

@@ -58,6 +58,11 @@ Se lee de variables de entorno:
   caracteres. Sin él, nadie puede crearlos.
 - `HELADERA_DATA`: la carpeta donde guarda todo. Si no, `data`.
 - `PORT`: el puerto. Si no, `8080`.
+- `HELADERA_EMAIL`: cómo se mandan los códigos para entrar. Con `console` se muestran en
+  la ventana del servidor, solo para probar: quien los ve puede entrar como cualquiera.
+  Con `resend` se mandan con [Resend](https://resend.com), y hacen falta también
+  `HELADERA_EMAIL_KEY` y `HELADERA_EMAIL_FROM`, como `heladerApp <hola@tudominio.com>`.
+  Sin ella, nadie puede entrar con su cuenta, y lo demás anda igual.
 - `HELADERA_ADDRESS_HEADER`: solo detrás de un intermediario, el encabezado donde escribe
   la dirección de quien pide.
 
@@ -68,7 +73,13 @@ recuperar una copia del disco. Para ponerlo en internet, mirá [DEPLOY.md](DEPLO
 
 - `GET /health`: si está funcionando.
 - `POST /homes`: crea un hogar y conecta al teléfono que lo pide. Necesita el código
-  en `X-Setup-Code`.
+  en `X-Setup-Code`. Con una sesión en `X-Session`, el hogar queda a nombre de esa cuenta.
+- `POST /homes/link`: lo mismo para un hogar que ya existe y no es de nadie.
+- `POST /account/code`: manda un código de 6 números a un email. Sirve 10 minutos.
+- `POST /account/sign-in`: entra con ese código. La primera vez crea la cuenta.
+- `GET /account`: el email y los hogares de la cuenta.
+- `POST /account/sign-out`: cierra la sesión de ese teléfono.
+- `DELETE /account`: borra la cuenta y sus hogares. Los teléfonos no pierden nada.
 - `POST /invites`: un código para sumar un teléfono, que sirve una vez y por un día.
   Necesita la clave del teléfono en `Authorization: Bearer …`.
 - `POST /invites/accept`: conecta un teléfono con ese código.
@@ -84,7 +95,8 @@ se perdió no hace daño.
 
 ## Qué guarda
 
-- `central.sqlite`: los hogares, sus teléfonos y las invitaciones.
+- `central.sqlite`: los hogares, sus teléfonos y las invitaciones. También las cuentas,
+  con su email, y para cada hogar con dueño, su nombre y su secreto del wifi.
 - `homes/`: una carpeta por hogar, con sus listas y sus dibujos. Como mucho 5.000
   productos y 200 MB.
 

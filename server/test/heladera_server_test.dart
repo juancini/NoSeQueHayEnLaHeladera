@@ -356,10 +356,8 @@ void main() {
       time = start.add(wait);
       await invite();
       await registry.close();
-      final database = await databaseFactoryFfi.openDatabase(
-        databasePath,
-        options: OpenDatabaseOptions(version: 1),
-      );
+      final database =
+          await openCentralDatabase(databaseFactoryFfi, databasePath);
       final phone = (await database.query('phone')).single;
       await database.close();
       registry = await Registry.open(

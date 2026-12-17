@@ -6,7 +6,9 @@ import 'package:crypto/crypto.dart';
 import 'package:heladera_sync/heladera_sync.dart';
 import 'package:shelf/shelf.dart';
 
+import 'accounts.dart';
 import 'attempt_limiter.dart';
+import 'email_sender.dart';
 import 'home_store.dart';
 import 'news.dart';
 import 'refusal.dart';
@@ -14,21 +16,25 @@ import 'registry.dart';
 
 /// Answers the phones. It knows nothing of ports or certificates.
 class HeladeraServer {
-  /// Without a [setupCode] nobody can create homes.
+  /// Without a [setupCode] nobody can create homes, and without [emails] nobody
+  /// can sign in.
   HeladeraServer(
     this._registry,
     this._homes, {
     News? news,
+    EmailSender? emails,
     String? setupCode,
     String Function(Request request) addressOf = connectionAddress,
     void Function(String line) log = _toStandardOutput,
     DateTime Function() now = DateTime.now,
   })  : _news = news ?? News(),
+        _emails = emails,
         _setupCode = setupCode,
         _addressOf = addressOf,
         _log = log,
         _now = now,
-        _limiter = AttemptLimiter(now: now);
+        _limiter = AttemptLimiter(now: now),
+        _codesSent = AttemptLimiter(now: now);
 
   static const _maxBodyBytes = 4 * 1024;
 
@@ -44,11 +50,15 @@ class HeladeraServer {
   final Registry _registry;
   final HomeStore _homes;
   final News _news;
+  final EmailSender? _emails;
   final String? _setupCode;
   final String Function(Request request) _addressOf;
   final void Function(String line) _log;
   final DateTime Function() _now;
   final AttemptLimiter _limiter;
+
+  /// Sending emails costs money, and people who didn't ask get them.
+  final AttemptLimiter _codesSent;
 
   /// Ends what never ends by itself, so that the server can stop.
   Future<void> close() => _news.close();
@@ -76,6 +86,9 @@ class HeladeraServer {
     if (path == '/sync' || path.startsWith('/sync/')) {
       return _sync(request, path);
     }
+    if (path == '/account' || path.startsWith('/account/')) {
+      return _account(request, path);
+    }
     switch ((request.method, path)) {
       case ('GET', '/health'):
         await _registry.check();
@@ -95,8 +108,18 @@ class HeladeraServer {
           homeId: homeId,
           memberId: _id(data, 'member_id'),
           key: _key(data),
+          // Versions from before accounts don't say whose it is.
+          ownership: request.headers[_sessionHeader] == null
+              ? null
+              : await _ownership(request, data),
         );
         return _json(200, {'home_id': homeId});
+
+      case ('POST', '/homes/link'):
+        final data = await _read(request);
+        final phone = await _phone(request);
+        await _registry.linkHome(phone, await _ownership(request, data));
+        return _json(200, {'home_id': phone.homeId});
 
       case ('POST', '/invites'):
         final invite = await _registry.createInvite(await _phone(request));
@@ -118,6 +141,81 @@ class HeladeraServer {
           ),
         );
         return _json(200, {'home_id': homeId});
+
+      default:
+        throw const Refusal(404, 'not_found');
+    }
+  }
+
+  /// Signing in, and what only the owner of a home can do.
+  Future<Response> _account(Request request, String path) async {
+    final accounts = _registry.accounts;
+    switch ((request.method, path)) {
+      case ('POST', '/account/code'):
+        final email = Accounts.readEmail((await _read(request))['email']);
+        final emails = _emails ?? (throw const Refusal(503, 'email_service'));
+        final address = _addressOf(request);
+        if (_codesSent.isBlocked(address)) {
+          throw const Refusal(429, 'too_many_attempts');
+        }
+        await accounts.sendCode(email, (code) async {
+          _codesSent.addFailure(address);
+          try {
+            await emails.sendCode(email, code);
+          } catch (error) {
+            // It may quote the address.
+            _log('Email: ${error.runtimeType}');
+            throw const Refusal(503, 'email_service');
+          }
+        });
+        return _json(200, const {});
+
+      case ('POST', '/account/sign-in'):
+        final data = await _read(request);
+        final email = Accounts.readEmail(data['email']);
+        final code = data['code'];
+        if (code is! String) throw const Refusal(400, 'code');
+        final account = await _withCode(
+          request,
+          () => accounts.signIn(
+            email: email,
+            // Some people copy it with spaces.
+            code: code.replaceAll(RegExp(r'\s'), ''),
+            key: _key(data),
+          ),
+        );
+        return _json(200, {'email': account.email});
+
+      case ('GET', '/account'):
+        final account = await _signedIn(request);
+        return _json(200, {
+          'email': account.email,
+          'homes': [
+            for (final home in await accounts.homesOf(account))
+              {
+                'id': home.id,
+                'name': home.name,
+                'created_at': home.createdAt.millisecondsSinceEpoch,
+                'phones': home.phones,
+              },
+          ],
+        });
+
+      case ('POST', '/account/sign-out'):
+        await _signedIn(request);
+        await accounts.signOut(request.headers[_sessionHeader]!);
+        return _json(200, const {});
+
+      case ('DELETE', '/account'):
+        final account = await _signedIn(request);
+        final homes = await accounts.homesOf(account);
+        // First who can come in, so that nobody puts back what is deleted.
+        await accounts.delete(account);
+        for (final home in homes) {
+          _news.closeHome(home.id);
+          await _homes.delete(home.id);
+        }
+        return _json(200, const {});
 
       default:
         throw const Refusal(404, 'not_found');
@@ -221,11 +319,37 @@ class HeladeraServer {
     try {
       return await check();
     } on Refusal catch (refusal) {
-      if (refusal.reason case 'setup_code' || 'invite_unknown') {
+      if (refusal.reason
+          case 'setup_code' || 'invite_unknown' || 'sign_in_code') {
         _limiter.addFailure(address);
       }
       rethrow;
     }
+  }
+
+  /// Apart from the key of the phone, as some requests need both.
+  static const _sessionHeader = 'x-session';
+
+  Future<SignedInAccount> _signedIn(Request request) async {
+    final key = request.headers[_sessionHeader];
+    final account = key == null ? null : await _registry.accounts.withKey(key);
+    return account ?? (throw const Refusal(401, 'session'));
+  }
+
+  Future<HomeOwnership> _ownership(
+    Request request,
+    Map<String, Object?> data,
+  ) async {
+    final account = await _signedIn(request);
+    final name = data['name'];
+    if (name is! String || name.trim().isEmpty || name.length > 200) {
+      throw const Refusal(400, 'name');
+    }
+    return HomeOwnership(
+      account: account,
+      name: name.trim(),
+      wifiSecret: _secret(data, 'wifi_secret'),
+    );
   }
 
   Future<ConnectedPhone> _phone(Request request) async {
@@ -266,14 +390,17 @@ class HeladeraServer {
 
   /// The phone makes up its own key, so it can ask again when an answer gets
   /// lost. It has to be impossible to guess.
-  String _key(Map<String, Object?> data) {
+  String _key(Map<String, Object?> data) => _secret(data, 'key');
+
+  /// 32 random bytes.
+  String _secret(Map<String, Object?> data, String field) {
     try {
-      final key = data['key']! as String;
-      if (base64Url.decode(key).length == 32) return key;
+      final secret = data[field]! as String;
+      if (base64Url.decode(secret).length == 32) return secret;
     } on Object {
       // Refused below.
     }
-    throw const Refusal(400, 'key');
+    throw Refusal(400, field);
   }
 
   /// Comparing fingerprints takes the same time however close the code is.

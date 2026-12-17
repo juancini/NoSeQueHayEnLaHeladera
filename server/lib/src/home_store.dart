@@ -64,6 +64,25 @@ class HomeStore {
     }
   }
 
+  /// Deletes the lists of a home. Nobody can be let into it any more, but someone
+  /// may still be in the middle of something.
+  Future<void> delete(String homeId) async {
+    if (_open[homeId] case final opening?) {
+      final home = await opening;
+      for (var i = 0; i < 500 && home._users > 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await _close(homeId, home);
+    }
+    await _closing[homeId];
+    final folder = _folderOf(homeId);
+    if (await folder.exists()) await folder.delete(recursive: true);
+  }
+
+  Directory _folderOf(String homeId) => Directory(
+        path.join(_root.path, sha256.convert(utf8.encode(homeId)).toString()),
+      );
+
   int get openCount => _open.length;
 
   /// Closes the homes that nobody has used for a while.
@@ -98,9 +117,7 @@ class HomeStore {
 
   Future<Home> _openHome(String homeId) async {
     await _closing[homeId];
-    final folder = Directory(
-      path.join(_root.path, sha256.convert(utf8.encode(homeId)).toString()),
-    );
+    final folder = _folderOf(homeId);
     await folder.create(recursive: true);
     final file = File(path.join(folder.path, 'heladera.sqlite'));
     final isNew = !await file.exists();

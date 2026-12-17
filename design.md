@@ -931,18 +931,43 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
 - **A phone whose clock is more than five minutes off is refused**, as between phones.
 - Private lists don't leave the phone here either, but whoever runs the server can read
   the shared ones: it has to, in order to merge them.
-- The log has no names, products, keys or drawings.
+- The log has no names, products, keys, drawings or emails.
 
 ### What it keeps
 
 - **In each home's folder**, named after the hash of its id: the same database as a
   phone, the drawings, and `copy-id`, the random name of this copy.
 - **In `central.sqlite`**, who can come in:
-  - **Homes:** their id and when they were created.
+  - **Homes:** their id and when they were created. With an owner, also which account
+    it is, their name, and their wifi secret.
+  - **Accounts:** their email and when they were created, and a fingerprint of the key of
+    each phone where they are signed in.
+  - **Sign-in codes:** the fingerprint of the last one for each email, when it was sent,
+    how many times it was tried, and how many were sent that day.
   - **Phones:** which home and member each one is, the fingerprint of its key, and when
     it was added, last seen (to the hour) and removed.
   - **Invites:** the fingerprint of the code, which home and who made it, when it
     expires, and when and with which key it was used.
+
+### Accounts
+
+Only who connects a household needs one. The others join with an invite.
+
+- **There are no passwords.** Whoever can read the emails sent to an address is its owner,
+  and proves it with a 6-digit code, good for 10 minutes and 5 tries. Asking for another
+  one ends the one before.
+- **Nobody can find out who has an account.** A wrong code, an expired one and one that
+  was never asked for get the same answer.
+- **Each phone has its own session**, with a key that it makes up, as with the server's
+  key. It goes in `X-Session`, apart from the key of the phone, since linking a home
+  needs both: being signed in, and being a phone of that home.
+- **Emails are limited**: one a minute and 10 a day for each address, and 20 every 10
+  minutes from each network. They cost money, and get to people who didn't ask.
+- **A home has one owner**, or none if it is from before accounts. An account can have 5.
+  The server also keeps its name and its wifi secret, to bring it back whole on another
+  phone. It can already read the shared lists, and the secret is only good on their wifi.
+- **Deleting the account deletes its homes** from the server, and ends the sync of all
+  their phones. Each one keeps its lists, and wifi sync goes on.
 
 ### Limits
 
@@ -967,7 +992,11 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
 | 3b | Connecting the home from its screen | Done |
 | 4 | The server tells open phones that something changed | Done |
 | 5 | Online, for our home | Ready to deploy, see `server/DEPLOY.md` |
-| 6 | Accounts, and removing a phone | |
+| 6a | Accounts on the server | Done |
+| 6b | Signing in from the app | Next |
+| 6c | Getting a home back on another phone | |
+| 6d | Removing a phone | |
+| 6e | Google on Android | |
 | 7 | Payments | |
 
 ### In the app
