@@ -9,11 +9,34 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 /// The shortest setup code worth having.
 const _minSetupCode = 16;
 
-Future<void> main() async {
+Future<void> main(List<String> arguments) async {
+  sqfliteFfiInit();
+  final data =
+      Directory(Platform.environment['HELADERA_DATA'] ?? 'data').absolute;
+  switch (arguments) {
+    case []:
+      await _serve(data);
+    case ['check']:
+      await _check();
+    case ['restored']:
+      final count = await HomeStore.renameCopies(_homesIn(data));
+      stdout.writeln(
+        'Listo: $count hogares. Los teléfonos van a volver a mandar todo.',
+      );
+      exit(0);
+    default:
+      stderr.writeln('Uso: server.dart [check | restored]');
+      exit(64);
+  }
+}
+
+Directory _homesIn(Directory data) => Directory(path.join(data.path, 'homes'));
+
+Future<void> _serve(Directory data) async {
   final environment = Platform.environment;
-  final data = Directory(environment['HELADERA_DATA'] ?? 'data');
   final port = int.parse(environment['PORT'] ?? '8080');
   final setupCode = environment['HELADERA_SETUP_CODE'];
+  final addressHeader = environment['HELADERA_ADDRESS_HEADER'];
   if (setupCode != null && setupCode.length < _minSetupCode) {
     stderr.writeln(
       'HELADERA_SETUP_CODE tiene que tener al menos $_minSetupCode caracteres.',
@@ -22,20 +45,23 @@ Future<void> main() async {
   }
 
   await data.create(recursive: true);
-  sqfliteFfiInit();
   final registry = await Registry.open(
     databaseFactoryFfi,
-    path.join(data.absolute.path, 'central.sqlite'),
+    path.join(data.path, 'central.sqlite'),
   );
-  final homes = HomeStore(
-    Directory(path.join(data.absolute.path, 'homes')),
-    databaseFactoryFfi,
-  );
+  final homes = HomeStore(_homesIn(data), databaseFactoryFfi);
   final closeIdle = Timer.periodic(
     const Duration(minutes: 1),
     (_) => unawaited(homes.closeIdle()),
   );
-  final heladera = HeladeraServer(registry, homes, setupCode: setupCode);
+  final heladera = HeladeraServer(
+    registry,
+    homes,
+    setupCode: setupCode,
+    addressOf: addressHeader == null
+        ? HeladeraServer.connectionAddress
+        : HeladeraServer.addressFrom(addressHeader),
+  );
   final server = await shelf_io.serve(
     heladera.call,
     InternetAddress.anyIPv4,
@@ -61,5 +87,20 @@ Future<void> main() async {
   }
   await homes.close();
   await registry.close();
+  exit(0);
+}
+
+/// Whether this program can work where it is, above all with SQLite. Building the
+/// container runs it, so one that can't work is never put online.
+Future<void> _check() async {
+  final folder = await Directory.systemTemp.createTemp('heladera-check-');
+  final registry = await Registry.open(
+    databaseFactoryFfi,
+    path.join(folder.path, 'central.sqlite'),
+  );
+  await registry.check();
+  await registry.close();
+  await folder.delete(recursive: true);
+  stdout.writeln('Todo bien.');
   exit(0);
 }

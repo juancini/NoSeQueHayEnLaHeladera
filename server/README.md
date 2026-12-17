@@ -48,6 +48,11 @@ Se lee de variables de entorno:
   caracteres. Sin él, nadie puede crearlos.
 - `HELADERA_DATA`: la carpeta donde guarda todo. Si no, `data`.
 - `PORT`: el puerto. Si no, `8080`.
+- `HELADERA_ADDRESS_HEADER`: solo detrás de un intermediario, el encabezado donde escribe
+  la dirección de quien pide.
+
+`dart run bin/server.dart check` prueba que SQLite ande, y `restored` se usa después de
+recuperar una copia del disco. Para ponerlo en internet, mirá [DEPLOY.md](DEPLOY.md).
 
 ## Qué responde
 

@@ -75,6 +75,9 @@ class Registry {
 
   Future<void> close() => _database.close();
 
+  /// Fails if the database can't be read, for example without its disk.
+  Future<void> check() => _database.query('home', limit: 1);
+
   /// The phone that asks is the first one of the home. Asking again with the
   /// same key is fine, since the first answer may have been lost.
   Future<void> createHome({

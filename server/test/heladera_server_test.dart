@@ -16,6 +16,9 @@ String _key(int number) => base64UrlEncode(List.filled(32, number));
 /// Fails like the real database, which quotes what it was given.
 class _BrokenRegistry implements Registry {
   @override
+  Future<void> check() async => throw StateError('no disk');
+
+  @override
   Future<ConnectedPhone?> phoneWithKey(String key) async =>
       throw StateError('could not look for $key');
 
@@ -250,6 +253,39 @@ void main() {
       expectRefusal(await invite(key: 9), 401, 'key');
     }
     expect((await accept(code)).status, 200);
+  });
+
+  test('behind a proxy, each one is who the proxy says', () async {
+    server = HeladeraServer(
+      registry,
+      homes,
+      addressOf: HeladeraServer.addressFrom('fly-client-ip'),
+      log: log.add,
+    );
+    Future<int> guess(String from) async => (await post(
+          '/invites/accept',
+          body: {
+            'code': 'guess',
+            'member_id': _uuid(2),
+            'key': _key(2),
+          },
+          headers: {'Fly-Client-IP': from},
+        ))
+            .status;
+    for (var i = 0; i < AttemptLimiter.maxFailures; i++) {
+      expect(await guess('1.1.1.1'), 404);
+    }
+    expect(await guess('1.1.1.1'), 429);
+    expect(await guess('2.2.2.2'), 404);
+  });
+
+  test('says that it is fine only if it can read its disk', () async {
+    Future<int> health(HeladeraServer server) async =>
+        (await server(Request('GET', Uri.parse('http://server/health'))))
+            .statusCode;
+    expect(await health(server), 200);
+    expect(await health(HeladeraServer(_BrokenRegistry(), homes, log: log.add)),
+        500);
   });
 
   test('requests that make no sense are refused', () async {

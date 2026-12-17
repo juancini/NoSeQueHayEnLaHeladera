@@ -334,6 +334,43 @@ void main() {
     expect((await beto.products).keys, ['Leche', 'Pan']);
   });
 
+  test('a copy of the whole disk also works, after renaming the copies',
+      () async {
+    await ana.save('milk', 'Leche', at: 10);
+    await ana.sync();
+    await beto.sync();
+    await homes.close();
+    // Like the ones the hosting makes, with everything.
+    final disk = Directory('${directory.path}/disk');
+    Future<void> copy(Directory from, Directory to) async {
+      await to.create(recursive: true);
+      await for (final entity in from.list()) {
+        final target = '${to.path}/${entity.uri.pathSegments.lastWhere(
+          (segment) => segment.isNotEmpty,
+        )}';
+        if (entity is File) await entity.copy(target);
+        if (entity is Directory) await copy(entity, Directory(target));
+      }
+    }
+
+    await copy(homesFolder, disk);
+    homes = openHomes();
+    server = openServer();
+    await ana.save('bread', 'Pan', at: 20);
+    await ana.sync();
+
+    await homes.close();
+    await homesFolder.delete(recursive: true);
+    await copy(disk, homesFolder);
+    expect(await HomeStore.renameCopies(homesFolder), 1);
+    expect(await HomeStore.renameCopies(homesFolder), 0);
+    homes = openHomes();
+    server = openServer();
+    await ana.sync();
+    await beto.sync();
+    expect((await beto.products).keys, ['Leche', 'Pan']);
+  });
+
   test('even a server that lost a home gets it back', () async {
     await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
     await ana.sync();

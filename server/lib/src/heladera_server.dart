@@ -20,7 +20,7 @@ class HeladeraServer {
     this._homes, {
     News? news,
     String? setupCode,
-    String Function(Request request) addressOf = _connectionAddress,
+    String Function(Request request) addressOf = connectionAddress,
     void Function(String line) log = _toStandardOutput,
     DateTime Function() now = DateTime.now,
   })  : _news = news ?? News(),
@@ -78,6 +78,7 @@ class HeladeraServer {
     }
     switch ((request.method, path)) {
       case ('GET', '/health'):
+        await _registry.check();
         return _json(200, {'ok': true});
 
       case ('POST', '/homes'):
@@ -285,11 +286,18 @@ class HeladeraServer {
         headers: {'content-type': 'application/json; charset=utf-8'},
       );
 
-  static String _connectionAddress(Request request) =>
+  /// Whoever is at the other end of the connection.
+  static String connectionAddress(Request request) =>
       (request.context['shelf.io.connection_info'] as HttpConnectionInfo?)
           ?.remoteAddress
           .address ??
       '';
+
+  /// For a server behind a proxy, which is at the other end of every connection:
+  /// it says who it was for in [header]. Only for a proxy that always writes it,
+  /// or anyone could say they are someone else.
+  static String Function(Request request) addressFrom(String header) =>
+      (request) => request.headers[header] ?? connectionAddress(request);
 
   static void _toStandardOutput(String line) => stdout.writeln(line);
 }

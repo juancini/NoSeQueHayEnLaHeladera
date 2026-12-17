@@ -26,6 +26,23 @@ class HomeStore {
   final Map<String, Future<Home>> _open = {};
   final Map<String, Future<void>> _closing = {};
 
+  /// After restoring a backup that includes the names of the copies: gives all of
+  /// them a new one. No server may be using them. Returns how many there were.
+  static Future<int> renameCopies(Directory root) async {
+    var count = 0;
+    if (!await root.exists()) return count;
+    await for (final folder in root.list()) {
+      final file = File(path.join(folder.path, _copyIdName));
+      if (await file.exists()) {
+        await file.delete();
+        count++;
+      }
+    }
+    return count;
+  }
+
+  static const _copyIdName = 'copy-id';
+
   /// Runs [action] with the home open.
   Future<T> use<T>(String homeId, Future<T> Function(Home home) action) async {
     final opening = _open[homeId] ??= _openHome(homeId);
@@ -108,7 +125,7 @@ class HomeStore {
   /// is behind, so it must not be taken for the one they knew: without this
   /// file, which backups leave out, it gets a new name and they start over.
   Future<String> _copyId(Directory folder, {required bool isNew}) async {
-    final file = File(path.join(folder.path, 'copy-id'));
+    final file = File(path.join(folder.path, _copyIdName));
     if (!isNew && await file.exists()) return file.readAsString();
     final random = Random.secure();
     final id =

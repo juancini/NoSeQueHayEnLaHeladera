@@ -1,0 +1,9 @@
+# El servidor solo necesita esto.
+*
+!packages
+!server
+**/.dart_tool
+**/build
+server/data
+server/test
+server/example

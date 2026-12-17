@@ -954,7 +954,7 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
 | | The app syncs with the server | Done |
 | 3b | Connecting the home from its screen | Done |
 | 4 | The server tells open phones that something changed | Done |
-| 5 | Online, for our home | Next |
+| 5 | Online, for our home | Ready to deploy, see `server/DEPLOY.md` |
 | 6 | Accounts, and removing a phone | |
 | 7 | Payments | |
 
@@ -984,6 +984,19 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
 - **Changing household in the middle of a sync** stops it: reading what to send and saving
   what arrives both check that the household is still the same.
 - Sync over Wi-Fi stays on too, and both can run at once.
+
+### Online
+
+- **A container with one disk**, on Fly.io, which adds the HTTPS. There is only one
+  machine on purpose: SQLite lives on its disk. `server/DEPLOY.md` has the steps.
+- **Building it runs `check`**, which opens a database. A server that can't work never
+  gets to replace the one that does.
+- **The proxy says who is asking**, in a header that is only trusted when
+  `HELADERA_ADDRESS_HEADER` names it. Otherwise everyone would share one address, and
+  someone guessing codes would block the rest.
+- **Backups are the daily copies of the disk.** They include the names of the copies, so
+  after restoring one, `restored` gives them new ones. Every phone has all of its
+  household, so what only the server knows is who can come in.
 
 ### When a sync gets interrupted
 

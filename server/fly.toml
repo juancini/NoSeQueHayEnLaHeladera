@@ -1,0 +1,40 @@
+# Configuración para Fly.io. Los pasos están en DEPLOY.md.
+# El nombre es único en todo Fly, así que hay que elegir otro.
+app = "heladera"
+primary_region = "gru"
+
+[env]
+  HELADERA_DATA = "/data"
+  PORT = "8080"
+  # Fly escribe acá la dirección de quien pide. Sin esto, todos parecerían el mismo, y
+  # alguien probando códigos bloquearía a los demás.
+  HELADERA_ADDRESS_HEADER = "fly-client-ip"
+
+# Los hogares viven en este disco. Es uno solo: no hay que sumar máquinas.
+[mounts]
+  source = "heladera_data"
+  destination = "/data"
+  snapshot_retention = 14
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Siempre prendida: los teléfonos dejan un pedido abierto.
+  auto_stop_machines = "off"
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 800
+    hard_limit = 1000
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "20s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
