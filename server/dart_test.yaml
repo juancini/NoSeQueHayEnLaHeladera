@@ -1,0 +1,12 @@
+# `dart test` no corre las pruebas que encienden un servidor de verdad, porque tardan
+# más. Para correr solo esas:
+#   dart test -P real
+tags:
+  real:
+    skip: "Enciende un servidor de verdad. Se corre con: dart test -P real"
+    timeout: 2m
+
+presets:
+  real:
+    include_tags: real
+    run_skipped: true

@@ -14,7 +14,17 @@ dart test
 dart run bin/server.dart
 ```
 
-Después, abrí <http://localhost:8080/health>: tiene que decir `{"ok":true}`.
+`dart test` no abre ningún servidor: llama a su código directamente. Para encender uno de
+verdad, preguntarle si está bien y pasar una lista entre dos teléfonos:
+
+```sh
+dart test -P real
+```
+
+Usa un puerto libre y una carpeta temporal, así que no toca nada tuyo. Son unos segundos,
+y por eso no corre con las demás.
+
+Para verlo a mano, abrí <http://localhost:8080/health>: tiene que decir `{"ok":true}`.
 
 Para ver dos teléfonos de mentira que nunca se encuentran y terminan iguales:
 
