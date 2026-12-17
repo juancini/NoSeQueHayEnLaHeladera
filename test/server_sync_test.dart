@@ -108,7 +108,8 @@ class _Phone {
   Future<Map<String, Object?>> get savedAboutServer async => {
         for (final row in await database.database
             .query('local_state', where: "key LIKE 'server_%'"))
-          row['key']! as String: row['value'],
+          if (row['key'] != 'server_synced_at')
+            row['key']! as String: row['value'],
       };
 }
 
@@ -204,6 +205,27 @@ void main() {
     await beto.open().refresh();
     await ana.sync.sync();
     expect(await ana.products, ['Leche', 'Pan', 'Sal']);
+  });
+
+  test('remembers when it last worked, apart from the wifi sync', () async {
+    await ana.sync.createHome(_setupCode);
+    // This is what the wifi one shows, and it never worked.
+    expect(await ana.database.readLocalState('last_sync_at'), isNull);
+
+    ana.online = false;
+    await ana.open().refresh();
+    expect(ana.sync.state.phase, ServerPhase.retrying);
+    final last = ana.sync.state.lastSyncedAt!;
+    expect(
+        DateTime.now().difference(last), lessThan(const Duration(minutes: 1)));
+
+    // Another household has never synced.
+    await ana.households.createHousehold('Otra', 'Ana');
+    await ana.sync.refresh();
+    expect(await ana.savedAboutServer, isEmpty);
+    await ana.sync.join('a-code-to-use-later');
+    expect(ana.sync.state.phase, ServerPhase.retrying);
+    expect(ana.sync.state.lastSyncedAt, isNull);
   });
 
   test('a household that is not on the server asks it nothing', () async {

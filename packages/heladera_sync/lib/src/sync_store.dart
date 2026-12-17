@@ -14,8 +14,15 @@ typedef ChangesPart = ({
 
 /// Reads what another device doesn't know yet and merges what it sends.
 class SyncStore {
-  SyncStore(this._appDatabase, {required DrawingStore imageStorage})
-      : _imageStorage = imageStorage;
+  SyncStore(
+    this._appDatabase, {
+    required DrawingStore imageStorage,
+    this.lastSyncName = 'last_sync_at',
+  }) : _imageStorage = imageStorage;
+
+  /// Where in `local_state` to note when it last worked. Each way of syncing has
+  /// its own.
+  final String lastSyncName;
 
   final HouseholdDatabase _appDatabase;
   final DrawingStore _imageStorage;
@@ -199,7 +206,7 @@ class SyncStore {
       'local_state',
       columns: ['value'],
       where: 'key = ?',
-      whereArgs: ['last_sync_at'],
+      whereArgs: [lastSyncName],
       limit: 1,
     );
     final previous = rows.isEmpty
@@ -209,7 +216,7 @@ class SyncStore {
     await transaction.insert(
       'local_state',
       {
-        'key': 'last_sync_at',
+        'key': lastSyncName,
         'value': '${now > previous ? now : previous}',
       },
       conflictAlgorithm: ConflictAlgorithm.replace,

@@ -75,7 +75,11 @@ class ServerSync with WidgetsBindingObserver {
         _open = open,
         _times = times,
         _client = SyncClient(
-          SyncStore(_database, imageStorage: drawings),
+          SyncStore(
+            _database,
+            imageStorage: drawings,
+            lastSyncName: _lastSyncName,
+          ),
           drawings,
         ) {
     WidgetsBinding.instance.addObserver(this);
@@ -90,6 +94,7 @@ class ServerSync with WidgetsBindingObserver {
   static const _keyName = 'server_key';
   static const _homeName = 'server_home';
   static const _inviteName = 'server_invite';
+  static const _lastSyncName = 'server_synced_at';
 
   final AppDatabase _database;
   final ServerSend _send;
@@ -156,6 +161,7 @@ class ServerSync with WidgetsBindingObserver {
     _generation++;
     _retry = _times.firstRetry;
     _stopListening();
+    _lastSyncedAt = null;
     _state = const ServerState(ServerPhase.disconnected);
     return sync();
   }
@@ -347,6 +353,10 @@ class ServerSync with WidgetsBindingObserver {
           for (final row in await transaction.query('local_state'))
             row['key']! as String: row['value']! as String,
         };
+        final lastSync = int.tryParse(saved[_lastSyncName] ?? '');
+        if (lastSync != null) {
+          _lastSyncedAt = DateTime.fromMillisecondsSinceEpoch(lastSync);
+        }
         final key = saved[_keyName];
         final memberId = saved['member_id'];
         if (households.isEmpty || key == null || memberId == null) return null;
@@ -406,7 +416,12 @@ class ServerSync with WidgetsBindingObserver {
       });
 
   Future<void> _forget() => _database.database.transaction((transaction) async {
-        for (final name in const [_keyName, _homeName, _inviteName]) {
+        for (final name in const [
+          _keyName,
+          _homeName,
+          _inviteName,
+          _lastSyncName,
+        ]) {
           await transaction
               .delete('local_state', where: 'key = ?', whereArgs: [name]);
         }

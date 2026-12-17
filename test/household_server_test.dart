@@ -16,6 +16,7 @@ import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/pro
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_service.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/widgets/server_section.dart';
 
 const _code = 'AbCdEfGhIjKlMnOpQrStUvWx';
 final _invite = HouseholdInvite(
@@ -150,10 +151,10 @@ void main() {
 
   testWidgets('without a server, nothing about it shows', (tester) async {
     await open(tester, withServer: false);
-    expect(find.textContaining('internet'), findsNothing);
+    expect(find.textContaining('automágica'), findsNothing);
     final invite = await copyInvite(tester);
     expect((invite.householdId, invite.serverCode), ('home', null));
-    expect(find.textContaining('misma red'), findsOneWidget);
+    expect(find.text('Sincronización por wifi'), findsOneWidget);
   });
 
   testWidgets('the household is connected with the setup code', (tester) async {
@@ -173,7 +174,14 @@ void main() {
     expect(find.text('Lista sincronizada'), findsOneWidget);
     expect(find.text('Conectar este hogar'), findsNothing);
 
-    await tap(tester, 'Sincronizar por internet');
+    // The wifi one has the same button.
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ServerSection),
+        matching: find.text('Sincronizar ahora'),
+      ),
+    );
+    await tester.pumpAndSettle();
     expect(server.calls.last, 'sync');
   });
 
@@ -271,7 +279,7 @@ void main() {
       tester.view.physicalSize = const Size(320, 2400);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('Sincronización por internet'), findsOneWidget);
+      expect(find.text('Sincronización automágica'), findsOneWidget);
     }
   });
 
@@ -305,13 +313,13 @@ void main() {
     await tester.enterText(find.widgetWithText(TextField, 'Nombre'), 'Beto');
     await tap(tester, 'Continuar');
     expect(households.calls, ['join household', 'join server $_code']);
-    expect(find.textContaining('ya se sincroniza'), findsOneWidget);
+    expect(find.textContaining('ya se sincroniza solo'), findsOneWidget);
   });
 
   testWidgets('someone already in the household only joins the server',
       (tester) async {
     for (final (after, text) in [
-      (const ServerState(ServerPhase.synced), 'ya se sincroniza'),
+      (const ServerState(ServerPhase.synced), 'ya se sincroniza solo'),
       (const ServerState(ServerPhase.retrying), 'cuando haya conexión'),
       (
         const ServerState(ServerPhase.disconnected, reason: 'invite_expired'),

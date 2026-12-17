@@ -197,7 +197,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
           switch (server.state.phase) {
             ServerPhase.synced ||
             ServerPhase.syncing =>
-              'Este teléfono ya se sincroniza por internet.',
+              '¡Automágico! Este teléfono ya se sincroniza solo.',
             ServerPhase.retrying => 'Este teléfono se va a conectar solo cuando '
                 'haya conexión con el servidor.',
             _ => serverStateMessage(server.state),
@@ -229,8 +229,8 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     }
     return (
       payload: payload,
-      warning: '$problem Esta invitación solo sirve para sincronizar en la '
-          'misma red.',
+      warning: '$problem Esta invitación solo sirve para sincronizar por '
+          'wifi.',
     );
   }
 
@@ -293,7 +293,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
         !_isPrivateAddress(address.address)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-            content: Text('Ingresá una dirección IPv4 de tu red local')),
+            content: Text('Ingresá una dirección IPv4 de tu red wifi')),
       );
       return;
     }
@@ -470,13 +470,12 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
           error: (_, __) => SyncState.idle,
         );
     return CafePanel(
-      icon: Icons.sync,
-      title: 'Sincronización en red local',
+      icon: Icons.wifi,
+      title: 'Sincronización por wifi',
       children: [
         const Text(
-          'La lista queda guardada en este teléfono. Con ambos teléfonos en la '
-          'misma red y la app abierta, la sincronización se realiza '
-          'automáticamente.',
+          'Con los teléfonos en el mismo wifi y la app abierta, las listas '
+          'compartidas se ponen al día entre ellos, también sin internet.',
         ),
         const SizedBox(height: 12),
         _SyncStatus(state: state),

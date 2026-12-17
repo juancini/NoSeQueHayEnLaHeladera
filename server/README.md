@@ -37,7 +37,7 @@ Y en otra terminal, desde la carpeta del proyecto, con la IP de la computadora:
 flutter run --dart-define=HELADERA_SERVER=http://192.168.1.20:8080
 ```
 
-En **Tu hogar** aparece **Sincronización por internet**. El primer teléfono conecta el
+En **Tu hogar** aparece **Sincronización automágica**. El primer teléfono conecta el
 hogar con el código, y los demás entran con una invitación suya.
 
 ## Configuración

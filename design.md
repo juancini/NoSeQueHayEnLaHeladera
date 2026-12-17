@@ -983,7 +983,9 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
   connection to make a code, the invite says that it is only good for the same network.
 - **Changing household in the middle of a sync** stops it: reading what to send and saving
   what arrives both check that the household is still the same.
-- Sync over Wi-Fi stays on too, and both can run at once.
+- Sync over Wi-Fi stays on too, and both can run at once. Each one remembers when it
+  last worked. On the screen they are **Sincronización automágica** and **Sincronización
+  por wifi**, which say where each one works.
 
 ### Online
 

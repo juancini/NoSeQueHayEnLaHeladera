@@ -69,8 +69,8 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
           error: (_, __) => widget.sync.state,
         );
     return CafePanel(
-      icon: Icons.cloud,
-      title: 'Sincronización por internet',
+      icon: Icons.auto_awesome,
+      title: 'Sincronización automágica',
       children: state.phase == ServerPhase.disconnected
           ? _buildDisconnected(context, state)
           : _buildConnected(context, state),
@@ -79,8 +79,8 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
 
   List<Widget> _buildDisconnected(BuildContext context, ServerState state) => [
         const Text(
-          'Con el hogar conectado, las listas compartidas se sincronizan desde '
-          'cualquier lugar. Las privadas no salen de este teléfono.',
+          'Conectá el hogar y las listas compartidas se ponen al día solas, '
+          'estés donde estés. Las privadas no salen de este teléfono.',
         ),
         const SizedBox(height: 12),
         if (state.reason != null) ...[
@@ -122,8 +122,8 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
     };
     return [
       const Text(
-        'El hogar está conectado. Las listas compartidas se sincronizan desde '
-        'cualquier lugar mientras la app está abierta.',
+        'El hogar está conectado. Con la app abierta, las listas compartidas '
+        'se ponen al día solas, estés donde estés.',
       ),
       const SizedBox(height: 12),
       SyncStatusBox(
@@ -135,7 +135,7 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
       const SizedBox(height: 12),
       CafeButton(
         icon: Icons.sync,
-        label: _syncing ? 'Sincronizando…' : 'Sincronizar por internet',
+        label: _syncing ? 'Sincronizando…' : 'Sincronizar ahora',
         color: CafeButtonColor.caramel,
         busy: _syncing,
         onPressed: _syncing ? null : _syncNow,
