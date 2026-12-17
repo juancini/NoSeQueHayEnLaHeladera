@@ -29,8 +29,8 @@ class _QrScannerPageState extends State<QrScannerPage> {
                   Navigator.of(context).pop(value);
                 },
                 errorBuilder: (context, error, child) => _CameraError(
-                  permissionDenied:
-                      error.errorCode == MobileScannerErrorCode.permissionDenied,
+                  permissionDenied: error.errorCode ==
+                      MobileScannerErrorCode.permissionDenied,
                   onPaste: _pasteInvite,
                 ),
               ),

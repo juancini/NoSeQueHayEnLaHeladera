@@ -31,7 +31,8 @@ class _Phone {
   final AppDatabase database;
   final DrawingImageStorage drawings;
   final ServerSend _server;
-  late final households = SqliteHouseholdRepository(database);
+  late final households =
+      SqliteHouseholdRepository(database, imageStorage: drawings);
   late final lists = SqliteListRepository(database, imageStorage: drawings);
   late final groceries =
       SqliteGroceryRepository(database, imageStorage: drawings);
@@ -226,6 +227,17 @@ void main() {
     await ana.sync.join('a-code-to-use-later');
     expect(ana.sync.state.phase, ServerPhase.retrying);
     expect(ana.sync.state.lastSyncedAt, isNull);
+  });
+
+  test('the drawings of people go through the server too', () async {
+    await connectBoth();
+    final face = utf8.encode('<svg>Ana</svg>');
+    await ana.households.updateMyDrawing(face);
+    await ana.sync.sync();
+    await beto.sync.sync();
+    final members = await beto.households.watchMembers().first;
+    expect(members.map((member) => member.name), ['Beto', 'Ana']);
+    expect(await beto.drawings.read(members.last.imageSrc), face);
   });
 
   test('a household that is not on the server asks it nothing', () async {

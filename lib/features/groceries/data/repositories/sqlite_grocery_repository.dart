@@ -198,14 +198,9 @@ class SqliteGroceryRepository implements GroceryRepository {
 
   Future<void> _deleteImageIfUnused(String? imageSrc) async {
     if (imageSrc == null) return;
-    final references = await _appDatabase.database.query(
-      'product',
-      columns: ['id'],
-      where: 'image_src = ? AND deleted_at IS NULL',
-      whereArgs: [imageSrc],
-      limit: 1,
-    );
-    if (references.isEmpty) await _imageStorage.delete(imageSrc);
+    if (!await _appDatabase.isDrawingUsed(imageSrc)) {
+      await _imageStorage.delete(imageSrc);
+    }
   }
 
   Future<void> _writeProduct(

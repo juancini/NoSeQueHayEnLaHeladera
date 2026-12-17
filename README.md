@@ -52,6 +52,7 @@ repositorios Dart locales, nunca mediante HTTP.
 - Recordatorios locales configurables por días y hora; avisan solo cuando hay
   productos faltantes y sus ajustes no se sincronizan entre teléfonos.
 - Creación de hogar e invitación/unión mediante QR con secreto aleatorio de 32 bytes.
+- Las personas del hogar, cada una con un dibujo propio hecho como los stickers.
 - Sincronización bidireccional HTTP autenticada con HMAC-SHA256 sobre la red local;
   descubrimiento automático de teléfonos del mismo hogar y sincronización mientras
   ambas apps están activas en la misma red local. Arranca sola al abrir la app y

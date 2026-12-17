@@ -2,7 +2,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:heladera_sync/heladera_sync.dart';
 
+import '../../data/drawing_image_storage.dart';
 import '../../data/sticker_svg.dart';
 import '../../domain/entities/sticker_drawing.dart';
 import '../widgets/sticker_effect_picker.dart';
@@ -11,9 +13,44 @@ import '../widgets/sticker_painter.dart';
 
 enum _Tool { fill, line, eraser }
 
+/// Opens the page to draw a sticker. Returns its SVG, or null if it was left as it
+/// was.
+Future<Uint8List?> showStickerEditor(
+  BuildContext context, {
+  required String title,
+  required StickerDrawing drawing,
+}) =>
+    Navigator.of(context).push<Uint8List>(
+      MaterialPageRoute(
+        builder: (_) =>
+            DrawProductImagePage(title: title, initialDrawing: drawing),
+      ),
+    );
+
+/// The shapes of the sticker saved as [imageSrc], or a blank drawing when there is
+/// none that can be edited, as with old PNG drawings.
+Future<StickerDrawing> loadEditableDrawing(
+  DrawingImageStorage storage,
+  String? imageSrc,
+) async {
+  final bytes = await storage.read(imageSrc);
+  if (bytes == null || !DrawingStore.isSvg(bytes)) return StickerDrawing.empty;
+  try {
+    return StickerSvg.decode(bytes);
+  } on FormatException {
+    return StickerDrawing.empty;
+  }
+}
+
 /// Lets the user draw a sticker and pops with its SVG, or null if skipped.
 class DrawProductImagePage extends StatefulWidget {
-  const DrawProductImagePage({this.initialDrawing, super.key});
+  const DrawProductImagePage({
+    this.title = 'Dibujar producto',
+    this.initialDrawing,
+    super.key,
+  });
+
+  final String title;
 
   /// Sticker to keep working on. When null the canvas starts blank.
   final StickerDrawing? initialDrawing;
@@ -157,7 +194,7 @@ class _DrawProductImagePageState extends State<DrawProductImagePage> {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
-          title: const Text('Dibujar producto'),
+          title: Text(widget.title),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop<Uint8List?>(null),

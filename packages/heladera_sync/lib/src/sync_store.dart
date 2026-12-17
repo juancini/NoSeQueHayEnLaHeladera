@@ -36,14 +36,21 @@ class SyncStore {
   Future<Set<String>> availableImageHashes() async {
     final householdId = await this.householdId;
     if (householdId == null) return const {};
-    final rows = await _appDatabase.database.query(
+    final database = _appDatabase.database;
+    final products = await database.query(
       'product',
       columns: ['image_src'],
       where: 'image_src IS NOT NULL AND $_isShared',
       whereArgs: [householdId],
     );
+    final members = await database.query(
+      'member',
+      columns: ['image_src'],
+      where: 'image_src IS NOT NULL AND household_id = ?',
+      whereArgs: [householdId],
+    );
     return _imageStorage.availableHashes([
-      for (final row in rows) row['image_src']! as String,
+      for (final row in [...products, ...members]) row['image_src']! as String,
     ]);
   }
 
@@ -355,7 +362,12 @@ class SyncStore {
             cleanupImages,
           );
         case 'member':
-          await _applyMember(transaction, currentHouseholdId, incoming);
+          asSent &= await _applyMember(
+            transaction,
+            currentHouseholdId,
+            incoming,
+            cleanupImages,
+          );
         default:
           throw const FormatException('Unsupported sync table');
       }
@@ -527,60 +539,108 @@ class SyncStore {
     return fields.every((field) => local[field] == merged[field]);
   }
 
-  Future<void> _applyMember(
+  /// Returns whether the sender knows what this device has now.
+  Future<bool> _applyMember(
     Transaction transaction,
     String householdId,
     Map<String, Object?> row,
+    Set<String> cleanupImages,
   ) async {
+    final imageSrc = row['image_src'];
     if (row['id'] is! String ||
         row['household_id'] != householdId ||
         row['name'] is! String ||
+        (row['name'] as String).trim().isEmpty ||
         row['updated_at'] is! int ||
-        !_isNullableInt(row['deleted_at'])) {
+        !_isNullableInt(row['deleted_at']) ||
+        !_isNullableInt(row['image_updated_at']) ||
+        (imageSrc != null &&
+            (imageSrc is! String ||
+                _imageStorage.hashFromSource(imageSrc) == null))) {
       throw const FormatException('Invalid member row');
     }
-    final memberId = row['id'] as String;
-    final incomingName = (row['name'] as String).trim();
-    if (incomingName.isEmpty) {
-      throw const FormatException('Invalid member name');
-    }
+    final incoming = <String, Object?>{
+      for (final field in _memberFields) field: row[field],
+      'name': (row['name'] as String).trim(),
+    };
     final rows = await transaction.query(
       'member',
       where: 'id = ?',
-      whereArgs: [memberId],
+      whereArgs: [incoming['id']],
       limit: 1,
     );
     final existing = rows.isEmpty ? null : rows.first;
     if (existing != null && existing['household_id'] != householdId) {
       throw const FormatException('Member belongs to another household');
     }
-    final wins = existing == null ||
-        (row['updated_at'] as int) > (existing['updated_at'] as int) ||
-        ((row['updated_at'] as int) == (existing['updated_at'] as int) &&
-            (incomingName.compareTo(existing['name'] as String) > 0 ||
-                (incomingName == existing['name'] &&
-                    _deletedAtOrder(row['deleted_at'] as int?) >
-                        _deletedAtOrder(existing['deleted_at'] as int?))));
-    if (!wins) return;
-    if (existing != null &&
-        existing['name'] == incomingName &&
-        existing['updated_at'] == row['updated_at'] &&
-        existing['deleted_at'] == row['deleted_at']) {
-      return;
+    final merged = existing == null
+        ? {...incoming}
+        : {
+            ..._memberWins(existing, incoming) ? existing : incoming,
+            ...SyncMergeEngine.newestDrawing(existing, incoming),
+          };
+    // Someone took this person off the list, but this is their phone and it is
+    // still in the household. Saying so, later than that, brings them back.
+    if (merged['deleted_at'] != null &&
+        merged['id'] == await _localMemberId(transaction)) {
+      merged['deleted_at'] = null;
+      merged['updated_at'] = (merged['updated_at']! as int) + 1;
     }
-    final sequence = await _appDatabase.nextSequence(transaction);
+    for (final image in [existing?['image_src'], incoming['image_src']]) {
+      if (image is String && image != merged['image_src']) {
+        cleanupImages.add(image);
+      }
+    }
+    final drawing = merged['image_src'];
+    if (merged['deleted_at'] != null && drawing is String) {
+      cleanupImages.add(drawing);
+    }
+    bool isMerged(Map<String, Object?>? row) =>
+        row != null &&
+        _memberFields.every((field) => row[field] == merged[field]);
+    if (isMerged(existing)) return true;
     await transaction.insert(
       'member',
       {
-        'id': memberId,
-        'household_id': householdId,
-        'name': incomingName,
-        'updated_at': row['updated_at'],
-        'deleted_at': row['deleted_at'],
-        'seq': sequence,
+        for (final field in _memberFields) field: merged[field],
+        'seq': await _appDatabase.nextSequence(transaction),
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    return isMerged(incoming);
+  }
+
+  static const _memberFields = [
+    'id',
+    'household_id',
+    'name',
+    'updated_at',
+    'deleted_at',
+    'image_src',
+    'image_updated_at',
+  ];
+
+  /// Whether what [local] says, apart from the drawing, stays.
+  bool _memberWins(Map<String, Object?> local, Map<String, Object?> incoming) {
+    final byTime =
+        (local['updated_at']! as int).compareTo(incoming['updated_at']! as int);
+    if (byTime != 0) return byTime > 0;
+    final byName =
+        (local['name']! as String).compareTo(incoming['name']! as String);
+    if (byName != 0) return byName > 0;
+    return _deletedAtOrder(local['deleted_at'] as int?) >=
+        _deletedAtOrder(incoming['deleted_at'] as int?);
+  }
+
+  /// Null on the server, which is nobody.
+  Future<String?> _localMemberId(Transaction transaction) async {
+    final rows = await transaction.query(
+      'local_state',
+      where: 'key = ?',
+      whereArgs: ['member_id'],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first['value'] as String?;
   }
 
   /// Someone can change household in the middle of a sync. Nothing of the new one
@@ -625,14 +685,9 @@ class SyncStore {
 
   Future<void> _cleanupAfterTransaction(Set<String> imageSources) async {
     for (final imageSrc in imageSources) {
-      final references = await _appDatabase.database.query(
-        'product',
-        columns: ['id'],
-        where: 'image_src = ? AND deleted_at IS NULL',
-        whereArgs: [imageSrc],
-        limit: 1,
-      );
-      if (references.isEmpty) await _imageStorage.delete(imageSrc);
+      if (!await _appDatabase.isDrawingUsed(imageSrc)) {
+        await _imageStorage.delete(imageSrc);
+      }
     }
   }
 }

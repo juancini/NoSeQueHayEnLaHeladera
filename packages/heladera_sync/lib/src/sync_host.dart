@@ -79,7 +79,12 @@ class SyncHost {
       available: {...hostHashes, ..._received},
     );
     final uploadToClient = SyncImageNegotiation.missingHashes(
-      referenced: SyncImageNegotiation.referenced(hostChanges, _images),
+      referenced: SyncImageNegotiation.referenced(
+        hostChanges,
+        _images,
+        // An older version takes one it doesn't expect for a mistake.
+        ofPeople: request['member_images'] == true,
+      ),
       available: clientHashes,
     );
     final snapshotId = base64UrlEncode(
@@ -165,9 +170,9 @@ class SyncHost {
     // Also the ones that were here and didn't have to travel.
     final sources = {
       for (final change in snapshot.request['changes']! as List)
-        if ((change as Map)['table'] == 'product')
-          if ((change['row'] as Map)['image_src'] case final String source)
-            source,
+        if (((change as Map)['row'] as Map)['image_src']
+            case final String source)
+          source,
     };
     final needed = {
       for (final source in sources) _images.hashFromSource(source)

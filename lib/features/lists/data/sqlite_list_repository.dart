@@ -151,14 +151,9 @@ class SqliteListRepository implements ListRepository {
     });
     _appDatabase.notifyChanged();
     for (final image in images) {
-      final users = await _appDatabase.database.query(
-        'product',
-        columns: ['id'],
-        where: 'image_src = ? AND deleted_at IS NULL',
-        whereArgs: [image],
-        limit: 1,
-      );
-      if (users.isEmpty) await _imageStorage.delete(image);
+      if (!await _appDatabase.isDrawingUsed(image)) {
+        await _imageStorage.delete(image);
+      }
     }
   }
 

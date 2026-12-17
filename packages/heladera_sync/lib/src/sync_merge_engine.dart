@@ -29,6 +29,19 @@ class SyncMergeEngine {
     };
   }
 
+  /// The drawing of a person, apart from their name: the newest one wins, and a
+  /// row without one never erases it. It is the same rule as for products.
+  static Map<String, Object?> newestDrawing(
+    Map<String, Object?> local,
+    Map<String, Object?> incoming,
+  ) {
+    final winner = _stickerWins(local, incoming) ? local : incoming;
+    return {
+      'image_src': winner['image_src'],
+      'image_updated_at': winner['image_updated_at'],
+    };
+  }
+
   /// Whether [incoming] was written after the row it would replace.
   static bool isNewer(
     Map<String, Object?> incoming, {

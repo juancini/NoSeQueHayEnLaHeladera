@@ -55,7 +55,12 @@ An app that remembers for you what needs to be bought for the house!
   `CafeButton` has an edge below and sinks when pressed; the chosen filter stays
   down.
 - **Tu hogar** has the same sign, and a card (`CafePanel`) for each topic: people,
-  sync and reminders. Dialogs, menus and forms get their outlines from the theme.
+  sync and reminders. **Personas** shows everyone in the household, starting with the
+  person of the phone, with a drawing each makes of themselves in the sticker editor,
+  or their initial. Tapping someone else offers to take them off the list, for those
+  who left: each phone that joins is a new person, and nobody tells when one leaves.
+  It doesn't disconnect a phone. If it is still in the household, it puts itself back
+  on the list the next time it syncs. Dialogs, menus and forms get their outlines from the theme.
 - The name of the app is on a sign, with the household's on a tag. **Acomodar**,
   **Agregar** and **Hogar** are on a bar at the bottom, outside the board, which
   shows the instructions and **Listo** while arranging.
@@ -211,8 +216,10 @@ CREATE TABLE member (
   household_id  TEXT NOT NULL REFERENCES household(id),
   name          TEXT NOT NULL,
   updated_at    INTEGER NOT NULL,
-  deleted_at    INTEGER,
-  seq           INTEGER NOT NULL            -- local sync sequence, see §5
+  deleted_at    INTEGER,                    -- taken off the list of people
+  seq           INTEGER NOT NULL,           -- local sync sequence, see §5
+  image_src     TEXT,                       -- their own drawing, like a product's
+  image_updated_at INTEGER
 );
  
 CREATE TABLE product (
@@ -280,7 +287,9 @@ Schema version 2 adds nullable `product.image_src`; version 1 installs are
 migrated in place. Schema version 4 adds nullable `product.image_updated_at`.
 Version 5 adds the local `sticker_placement` table. Version 6 adds `list` and
 `product.list_id`, and moves the household's products to its first list and any
-others to a private one.
+others to a private one. Version 7 adds the drawings of people, and forgets how far
+each sync got: the previous version ignored the ones it received, so syncing from
+zero, once, brings them.
 Sticker files live under the app documents directory in `drawings/`, named by
 their SHA-256: SVG for stickers, PNG for drawings made by earlier versions.
 Product rows store only the relative path.
@@ -299,6 +308,7 @@ erDiagram
     text id PK
     text household_id FK
     text name
+    text image_src
   }
   LIST {
     text id PK
@@ -357,7 +367,7 @@ Merging is per row, when an incoming row `r` meets a local row `l` with the same
 | `name`, `lasts_days`, `deleted_at` | take the whole group from the row with the greater `updated_at`; tie-break by the greater `member_id` of the last writer |
 | whole `list` row | take it from the row with the greater `updated_at`; tie-break by the greater `last_writer_member_id` |
 | `product.list_id` | never changes |
-| `image_src`, `image_updated_at` | take both from the row with the greater `image_updated_at` (NULL counts as 0); tie-break by the greater `image_src`. A row without an image never replaces one that has it |
+| `image_src`, `image_updated_at`, of products and people | take both from the row with the greater `image_updated_at` (NULL counts as 0); tie-break by the greater `image_src`. A row without an image never replaces one that has it |
  
 Consequences:
  
@@ -563,6 +573,8 @@ takes less than 1 KB.
   answer), each with its own negotiation. If the connection drops, the parts that arrived
   stay. Lists never wait for their turn, since a product is refused without its list.
 - Older versions don't know these fields and still sync, just not as small.
+- **Drawings of people** are only offered to who says `member_images`. An older version
+  would take one for a mistake and stop the sync.
 
 **A cursor only moves when the other side confirmed it.** An answer can get lost, so
 having sent something is not enough: `since`, in the next question, says how far the

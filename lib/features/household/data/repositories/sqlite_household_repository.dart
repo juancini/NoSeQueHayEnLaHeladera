@@ -1,20 +1,27 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:heladera_sync/heladera_sync.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../../core/database/app_database.dart';
+import '../../../groceries/data/drawing_image_storage.dart';
 import '../../domain/entities/household.dart';
 import '../../domain/entities/household_invite.dart';
 import '../../domain/entities/member.dart';
 import '../../domain/repositories/household_repository.dart';
 
 class SqliteHouseholdRepository implements HouseholdRepository {
-  SqliteHouseholdRepository(this._appDatabase);
+  SqliteHouseholdRepository(
+    this._appDatabase, {
+    DrawingImageStorage? imageStorage,
+  }) : _imageStorage = imageStorage ?? DrawingImageStorage();
 
   final AppDatabase _appDatabase;
+  final DrawingImageStorage _imageStorage;
   static const _uuid = Uuid();
 
   @override
@@ -162,19 +169,104 @@ class SqliteHouseholdRepository implements HouseholdRepository {
   }
 
   @override
-  Stream<List<Member>> watchMembers() async* {
-    yield await _loadMembers();
-    await for (final _ in _appDatabase.changes) {
-      yield await _loadMembers();
+  Stream<List<Member>> watchMembers() {
+    late StreamController<List<Member>> controller;
+    StreamSubscription<void>? changes;
+
+    Future<void> refresh() async {
+      try {
+        final members = await _loadMembers();
+        if (!controller.isClosed) controller.add(members);
+      } catch (error, stackTrace) {
+        if (!controller.isClosed) controller.addError(error, stackTrace);
+      }
     }
+
+    controller = StreamController<List<Member>>(
+      onListen: () {
+        changes = _appDatabase.changes.listen((_) => unawaited(refresh()));
+        unawaited(refresh());
+      },
+      onCancel: () => changes?.cancel(),
+    );
+    return controller.stream;
   }
 
   Future<List<Member>> _loadMembers() async {
+    final myId = await _appDatabase.readLocalState('member_id');
     final rows = await _appDatabase.database.query(
       'member',
       where: 'deleted_at IS NULL',
-      orderBy: 'name COLLATE NOCASE ASC',
+      orderBy: 'name COLLATE NOCASE ASC, id ASC',
     );
-    return rows.map(Member.fromMap).toList();
+    final members = [for (final row in rows) Member.fromMap(row, myId: myId)];
+    return [
+      ...members.where((member) => member.isMe),
+      ...members.where((member) => !member.isMe),
+    ];
   }
+
+  @override
+  Future<void> updateMyDrawing(Uint8List stickerSvg) async {
+    final myId = await _appDatabase.readLocalState('member_id');
+    final imageSrc = await _imageStorage.save(stickerSvg);
+    String? previous;
+    await _appDatabase.database.transaction((transaction) async {
+      final rows = await transaction
+          .query('member', where: 'id = ?', whereArgs: [myId], limit: 1);
+      if (rows.isEmpty) throw StateError('Primero tenés que crear un hogar');
+      previous = rows.first['image_src'] as String?;
+      if (previous == imageSrc) return;
+      await transaction.update(
+        'member',
+        {
+          'image_src': imageSrc,
+          'image_updated_at': _after(rows.first['image_updated_at'] as int?),
+          'seq': await _appDatabase.nextSequence(transaction),
+        },
+        where: 'id = ?',
+        whereArgs: [myId],
+      );
+    });
+    if (previous == imageSrc) return;
+    _appDatabase.notifyChanged();
+    await _deleteIfUnused(previous);
+  }
+
+  @override
+  Future<void> removeMember(String id) async {
+    if (id == await _appDatabase.readLocalState('member_id')) {
+      throw ArgumentError.value(id, 'id', 'No podés quitarte a vos');
+    }
+    String? drawing;
+    await _appDatabase.database.transaction((transaction) async {
+      final rows = await transaction
+          .query('member', where: 'id = ?', whereArgs: [id], limit: 1);
+      if (rows.isEmpty) throw StateError('No existe esa persona');
+      drawing = rows.first['image_src'] as String?;
+      final now = _after(rows.first['updated_at'] as int?);
+      await transaction.update(
+        'member',
+        {
+          'deleted_at': now,
+          'updated_at': now,
+          'seq': await _appDatabase.nextSequence(transaction),
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    });
+    _appDatabase.notifyChanged();
+    await _deleteIfUnused(drawing);
+  }
+
+  Future<void> _deleteIfUnused(String? drawing) async {
+    if (drawing != null && !await _appDatabase.isDrawingUsed(drawing)) {
+      await _imageStorage.delete(drawing);
+    }
+  }
+
+  /// Now, or right after [previous] if it comes from a phone that is ahead.
+  int _after(int? previous) =>
+      max(DateTime.now().toUtc().millisecondsSinceEpoch, (previous ?? 0) + 1);
 }

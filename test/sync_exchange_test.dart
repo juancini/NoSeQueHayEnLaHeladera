@@ -37,7 +37,8 @@ class _Phone {
 
   final AppDatabase database;
   final _Drawings drawings;
-  late final households = SqliteHouseholdRepository(database);
+  late final households =
+      SqliteHouseholdRepository(database, imageStorage: drawings);
   late final groceries =
       SqliteGroceryRepository(database, imageStorage: drawings);
   late final _store = SyncDataStore(database, imageStorage: drawings);
@@ -59,6 +60,12 @@ class _Phone {
           product.name: await drawings.read(product.imageSrc),
       };
 
+  /// Who is in the household, and the drawing each one can show.
+  Future<Map<String, Uint8List?>> get people async => {
+        for (final member in await households.watchMembers().first)
+          member.name: await drawings.read(member.imageSrc),
+      };
+
   Future<void> syncWith(_Link peer) =>
       client.syncWith(peer, isCurrent: () => true);
 }
@@ -76,6 +83,9 @@ class _Link implements SyncPeer {
   final List<List<Object?>> sent = [];
   final List<List<Object?>> received = [];
   int bytes = 0;
+
+  /// Speaks like the versions that didn't know that people have drawings.
+  bool isOld = false;
 
   /// Breaks the connection before this many drawings.
   int? maxDrawings;
@@ -109,6 +119,7 @@ class _Link implements SyncPeer {
 
   @override
   Future<Map<String, Object?>> negotiate(Map<String, Object?> request) async {
+    if (isOld) request.remove('member_images');
     final answer =
         _travel(await to.host.negotiate(await from.id, _travel(request)));
     await afterNegotiating?.call();
@@ -602,6 +613,200 @@ void main() {
       beto.host.exchange(await ana.id, offer),
       throwsFormatException,
     );
+  });
+
+  group('people', () {
+    final (ana1, ana2) = (_drawing('ana'), _drawing('ana otra vez'));
+    Future<void> sync(_Phone from, _Phone to) =>
+        from.syncWith(_Link(from: from, to: to));
+
+    test('their drawings travel like the ones of the products', () async {
+      await ana.households.updateMyDrawing(ana1);
+      final first = _Link(from: ana, to: beto);
+      await ana.syncWith(first);
+      for (final phone in [ana, beto]) {
+        expect(await phone.people, {'Ana': ana1, 'Beto': null});
+      }
+      final mine = await beto.households.watchMembers().first;
+      expect(mine.map((member) => (member.name, member.isMe)), [
+        ('Beto', true),
+        ('Ana', false),
+      ]);
+
+      // Also to who asks for it, and when it changes.
+      await beto.households.updateMyDrawing(_drawing('beto'));
+      await ana.households.updateMyDrawing(ana2);
+      await sync(beto, ana);
+      for (final phone in [ana, beto]) {
+        expect(await phone.people, {'Ana': ana2, 'Beto': _drawing('beto')});
+      }
+      // The old one is gone from both.
+      for (final phone in [ana, beto]) {
+        expect(
+          await phone.drawings.readHash(sha256.convert(ana1).toString()),
+          isNull,
+        );
+      }
+      // Beto still has to confirm what he got.
+      await sync(ana, beto);
+      final quiet = _Link(from: ana, to: beto);
+      await ana.syncWith(quiet);
+      expect(quiet.bytes, lessThan(1024));
+    });
+
+    test('an older version still syncs, and erases nothing', () async {
+      await beto.households.updateMyDrawing(ana1);
+      await beto.add('Pan', drawing: _drawing('pan'));
+      await beto.syncWith(_Link(from: beto, to: ana));
+
+      // It would take a drawing it doesn't know about for a mistake.
+      final caro = await open('caro');
+      await caro.households
+          .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
+      final old = _Link(from: caro, to: beto)..isOld = true;
+      await caro.syncWith(old);
+      expect(old.drawingsReceived, [
+        sha256.convert(_drawing('pan')).toString(),
+      ]);
+
+      // And it sends people without any.
+      final row =
+          (await ana.database.database.query('member', where: "name = 'Beto'"))
+              .single;
+      await ana.database.database.update(
+        'member',
+        {
+          'name': 'Alberto',
+          'updated_at': (row['updated_at']! as int) + 1,
+          'image_src': null,
+          'image_updated_at': null,
+          'seq': 9999
+        },
+        where: 'id = ?',
+        whereArgs: [row['id']],
+      );
+      await ana.database.writeLocalState('seq_counter', '9999');
+      await sync(ana, beto);
+      expect((await beto.people)['Alberto'], ana1);
+    });
+
+    test('changing a drawing deletes the one that nobody uses', () async {
+      await ana.households.updateMyDrawing(ana1);
+      await ana.households.updateMyDrawing(ana1);
+      expect((await ana.people)['Ana'], ana1);
+      await ana.households.updateMyDrawing(ana2);
+      expect(
+        await ana.drawings.readHash(sha256.convert(ana1).toString()),
+        isNull,
+      );
+    });
+
+    test('a drawing shared with a product stays while someone uses it',
+        () async {
+      await ana.households.updateMyDrawing(ana1);
+      final milk = await ana.add('Leche', drawing: ana1);
+      await sync(ana, beto);
+      await ana.groceries.deleteProduct(milk);
+      await sync(ana, beto);
+      for (final phone in [ana, beto]) {
+        expect((await phone.people)['Ana'], ana1);
+      }
+
+      await ana.add('Pan', drawing: ana1);
+      await ana.households.updateMyDrawing(ana2);
+      await sync(ana, beto);
+      for (final phone in [ana, beto]) {
+        expect((await phone.products)['Pan'], ana1);
+        expect((await phone.people)['Ana'], ana2);
+      }
+    });
+
+    test('who left can be taken off the list, for everyone', () async {
+      final caro = await open('caro');
+      final invite = await ana.households.inviteQrPayload();
+      await caro.households.joinFromQr(invite, 'Caro');
+      await caro.households.updateMyDrawing(_drawing('caro'));
+      await sync(caro, ana);
+      await sync(beto, ana);
+      expect((await beto.people).keys, ['Beto', 'Ana', 'Caro']);
+
+      await caro.households.createHousehold('Otra', 'Caro');
+      await ana.households.removeMember(
+        (await ana.households.watchMembers().first)
+            .singleWhere((member) => member.name == 'Caro')
+            .id,
+      );
+      await sync(ana, beto);
+      for (final phone in [ana, beto]) {
+        expect(await phone.people, {'Ana': null, 'Beto': null});
+        expect(
+          await phone.drawings
+              .readHash(sha256.convert(_drawing('caro')).toString()),
+          isNull,
+        );
+      }
+      // And coming back is being someone new.
+      await caro.households.joinFromQr(invite, 'Caro');
+      await sync(caro, ana);
+      expect((await ana.people).keys, ['Ana', 'Beto', 'Caro']);
+    });
+
+    test('someone who was taken off by mistake comes back', () async {
+      await beto.households.updateMyDrawing(ana1);
+      await sync(beto, ana);
+      await expectLater(
+        ana.households.removeMember(await ana.id),
+        throwsArgumentError,
+      );
+      await ana.households.removeMember(await beto.id);
+      expect((await ana.people).keys, ['Ana']);
+
+      for (var i = 0; i < 2; i++) {
+        await sync(ana, beto);
+        await sync(beto, ana);
+      }
+      for (final phone in [ana, beto]) {
+        expect((await phone.people)['Beto'], ana1);
+      }
+      final quiet = _Link(from: ana, to: beto);
+      await ana.syncWith(quiet);
+      expect(quiet.bytes, lessThan(1024));
+    });
+  });
+
+  test('updating the app keeps the people and syncs from zero once', () async {
+    final path = '${root.path}/v6.sqlite';
+    final old = await databaseFactory.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 6,
+        onCreate: (db, _) async {
+          for (final table in [
+            'member (id TEXT PRIMARY KEY, household_id TEXT NOT NULL, name TEXT NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, seq INTEGER NOT NULL)',
+            'peer (member_id TEXT PRIMARY KEY, pull_cursor INTEGER NOT NULL DEFAULT 0, push_cursor INTEGER NOT NULL DEFAULT 0, address TEXT)',
+            'local_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+          ]) {
+            await db.execute('CREATE TABLE $table');
+          }
+          await db.insert('member', {
+            'id': 'me',
+            'household_id': 'home',
+            'name': 'Ana',
+            'updated_at': 1,
+            'seq': 1,
+          });
+          await db.insert('local_state', {'key': 'member_id', 'value': 'me'});
+          await db.insert('peer', {'member_id': 'beto', 'pull_cursor': 40});
+        },
+      ),
+    );
+    await old.close();
+    final database = await AppDatabase.open(databasePath: path);
+    addTearDown(database.close);
+    final me =
+        (await SqliteHouseholdRepository(database).watchMembers().first).single;
+    expect((me.name, me.imageSrc, me.isMe), ('Ana', null, true));
+    expect(await database.database.query('peer'), isEmpty);
   });
 
   test('the app tries again by itself when trying again helps', () {

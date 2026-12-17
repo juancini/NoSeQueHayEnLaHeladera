@@ -1,26 +1,25 @@
 class Member {
   const Member({
     required this.id,
-    required this.householdId,
     required this.name,
-    required this.updatedAt,
-    required this.sequence,
-    this.deletedAt,
+    this.imageSrc,
+    this.isMe = false,
   });
 
-  final String id;
-  final String householdId;
-  final String name;
-  final int updatedAt;
-  final int sequence;
-  final int? deletedAt;
-
-  factory Member.fromMap(Map<String, Object?> row) => Member(
+  factory Member.fromMap(Map<String, Object?> row, {required String? myId}) =>
+      Member(
         id: row['id']! as String,
-        householdId: row['household_id']! as String,
         name: row['name']! as String,
-        updatedAt: row['updated_at']! as int,
-        deletedAt: row['deleted_at'] as int?,
-        sequence: row['seq']! as int,
+        imageSrc: row['image_src'] as String?,
+        isMe: row['id'] == myId,
       );
+
+  final String id;
+  final String name;
+
+  /// Their own drawing, made like the stickers of the products.
+  final String? imageSrc;
+
+  /// Whether it is the person of this phone.
+  final bool isMe;
 }

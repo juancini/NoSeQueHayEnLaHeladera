@@ -45,6 +45,17 @@ void main() {
             'CREATE TABLE local_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
           );
           await db.execute(
+            'CREATE TABLE member (id TEXT PRIMARY KEY, '
+            'household_id TEXT NOT NULL, name TEXT NOT NULL, '
+            'updated_at INTEGER NOT NULL, deleted_at INTEGER, '
+            'seq INTEGER NOT NULL)',
+          );
+          await db.execute(
+            'CREATE TABLE peer (member_id TEXT PRIMARY KEY, '
+            'pull_cursor INTEGER NOT NULL DEFAULT 0, '
+            'push_cursor INTEGER NOT NULL DEFAULT 0, address TEXT)',
+          );
+          await db.execute(
             'CREATE TABLE product ('
             'id TEXT PRIMARY KEY, household_id TEXT, name TEXT NOT NULL, '
             'lasts_days INTEGER NOT NULL, last_bought_at INTEGER, '

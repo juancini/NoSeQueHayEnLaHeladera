@@ -20,6 +20,7 @@ import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
 import '../../domain/entities/household_invite.dart';
 import '../providers/household_providers.dart';
 import '../widgets/paste_invite_dialog.dart';
+import '../widgets/people_section.dart';
 import '../widgets/qr_scanner_page.dart';
 
 class HouseholdPage extends ConsumerStatefulWidget {
@@ -392,7 +393,9 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
                       if (current == null)
                         _buildWelcome()
                       else ...[
-                        _buildInvite(),
+                        PeopleSection(
+                          onInvite: () => _showInvite(context, ref),
+                        ),
                         const SizedBox(height: 14),
                         if (ref.watch(serverSyncProvider)
                             case final server?) ...[
@@ -444,21 +447,6 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
             icon: Icons.content_paste,
             label: 'Pegar invitación',
             onPressed: () => _pasteInvite(context, ref),
-          ),
-        ],
-      );
-
-  Widget _buildInvite() => CafePanel(
-        icon: Icons.group,
-        title: 'Personas',
-        children: [
-          const Text('Sumá a alguien mostrándole un código QR.'),
-          const SizedBox(height: 12),
-          CafeButton(
-            icon: Icons.qr_code_2,
-            label: 'Invitar a alguien',
-            color: CafeButtonColor.leaf,
-            onPressed: () => _showInvite(context, ref),
           ),
         ],
       );

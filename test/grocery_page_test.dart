@@ -165,6 +165,9 @@ class _HouseholdRepository implements HouseholdRepository {
 
   @override
   Stream<List<Member>> watchMembers() => const Stream.empty();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {

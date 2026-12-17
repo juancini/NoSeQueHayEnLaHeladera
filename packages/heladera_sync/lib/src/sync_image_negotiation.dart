@@ -10,7 +10,10 @@ class SyncImageNegotiation {
     required Iterable<String> available,
   }) {
     final availableSet = available.toSet();
-    return referenced.where((hash) => !availableSet.contains(hash)).toSet().toList()
+    return referenced
+        .where((hash) => !availableSet.contains(hash))
+        .toSet()
+        .toList()
       ..sort();
   }
 
@@ -25,8 +28,12 @@ class SyncImageNegotiation {
     return hashes;
   }
 
-  /// The same changes, where products whose drawing isn't [available] say
-  /// nothing about it.
+  /// The tables whose rows can have a drawing. Older versions only know the one of
+  /// products, and say so by not saying `member_images`.
+  static const _drawn = {'product', 'member'};
+
+  /// The same changes, where rows whose drawing isn't [available] say nothing
+  /// about it.
   static List<Map<String, Object?>> withoutMissingImages(
     Object? changes,
     Set<String> available,
@@ -41,10 +48,10 @@ class SyncImageNegotiation {
       }
       final table = change['table'] as String;
       final row = Map<String, Object?>.from(change['row'] as Map);
-      if (table == 'product' && row['image_src'] != null) {
+      if (_drawn.contains(table) && row['image_src'] != null) {
         final source = row['image_src'];
         final hash = source is String ? images.hashFromSource(source) : null;
-        if (hash == null) throw const FormatException('Invalid product image');
+        if (hash == null) throw const FormatException('Invalid image');
         if (!available.contains(hash)) {
           row['image_src'] = null;
           row['image_updated_at'] = null;
@@ -57,11 +64,13 @@ class SyncImageNegotiation {
   /// The drawings that [changes] need.
   static Set<String> referenced(
     List<Map<String, Object?>> changes,
-    DrawingStore images,
-  ) =>
+    DrawingStore images, {
+    bool ofPeople = true,
+  }) =>
       {
         for (final change in changes)
-          if (change['table'] == 'product')
+          if (change['table'] == 'product' ||
+              ofPeople && change['table'] == 'member')
             if (images.hashFromSource(
               (change['row']! as Map)['image_src'] as String?,
             )

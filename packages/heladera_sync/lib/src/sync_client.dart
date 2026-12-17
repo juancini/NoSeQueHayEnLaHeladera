@@ -83,6 +83,7 @@ class SyncClient {
     );
     request['changes'] = outgoing;
     request['max_rows'] = partRows;
+    request['member_images'] = true;
     // Only the drawings these changes need: listing all of them took much more
     // than the changes. The other end may then offer some that are here.
     request['image_hashes'] =

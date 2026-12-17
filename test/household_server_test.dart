@@ -114,6 +114,7 @@ void main() {
         overrides: [
           householdRepositoryProvider.overrideWithValue(households),
           currentHouseholdProvider.overrideWith((ref) => households.current()),
+          membersProvider.overrideWith((ref) => Stream.value(const [])),
           syncStateProvider.overrideWith((ref) => Stream.value(SyncState.idle)),
           serverSyncProvider.overrideWithValue(withServer ? server : null),
           remindersProvider.overrideWith(

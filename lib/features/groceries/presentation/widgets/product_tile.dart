@@ -1,12 +1,8 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:heladera_sync/heladera_sync.dart';
 
 import '../../data/drawing_image_storage.dart';
-import '../../data/sticker_svg.dart';
 import '../../domain/entities/product.dart';
 import '../../domain/entities/sticker_drawing.dart';
 import '../../domain/repositories/grocery_repository.dart';
@@ -263,12 +259,13 @@ class ProductTile extends ConsumerWidget {
           );
           break;
         case 'editSticker':
-          final drawing = await _editableDrawing(imageStorage);
+          final drawing =
+              await loadEditableDrawing(imageStorage, product.imageSrc);
           if (!context.mounted) return;
-          final sticker = await Navigator.of(context).push<Uint8List>(
-            MaterialPageRoute(
-              builder: (_) => DrawProductImagePage(initialDrawing: drawing),
-            ),
+          final sticker = await showStickerEditor(
+            context,
+            title: 'Dibujar producto',
+            drawing: drawing,
           );
           if (sticker != null) {
             await repository.updateSticker(product.id, sticker);
@@ -287,20 +284,6 @@ class ProductTile extends ConsumerWidget {
           SnackBar(content: Text('No se pudo actualizar: $error')),
         );
       }
-    }
-  }
-
-  /// The current sticker's shapes, or a blank drawing when there is none that
-  /// can be edited, as with old PNG drawings.
-  Future<StickerDrawing> _editableDrawing(DrawingImageStorage storage) async {
-    final bytes = await storage.read(product.imageSrc);
-    if (bytes == null || !DrawingStore.isSvg(bytes)) {
-      return StickerDrawing.empty;
-    }
-    try {
-      return StickerSvg.decode(bytes);
-    } on FormatException {
-      return StickerDrawing.empty;
     }
   }
 

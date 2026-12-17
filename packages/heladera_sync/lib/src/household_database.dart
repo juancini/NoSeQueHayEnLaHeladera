@@ -32,7 +32,7 @@ class HouseholdDatabase {
         ),
       );
 
-  static const version = 6;
+  static const version = 7;
 
   static Future<void> onConfigure(Database db) =>
       db.execute('PRAGMA foreign_keys = ON');
@@ -51,7 +51,9 @@ class HouseholdDatabase {
             name TEXT NOT NULL,
             updated_at INTEGER NOT NULL,
             deleted_at INTEGER,
-            seq INTEGER NOT NULL
+            seq INTEGER NOT NULL,
+            image_src TEXT,
+            image_updated_at INTEGER
           )
         ''');
     await db.execute('''
@@ -129,6 +131,32 @@ class HouseholdDatabase {
       await _createList(db);
       await _moveProductsToLists(db);
     }
+    if (oldVersion < 7) {
+      await db.execute('ALTER TABLE member ADD COLUMN image_src TEXT');
+      await db.execute(
+        'ALTER TABLE member ADD COLUMN image_updated_at INTEGER',
+      );
+      // The previous version ignored the drawings of people it received. Syncing
+      // from zero, once, brings them.
+      await db.delete('peer');
+    }
+  }
+
+  /// Whether a product or a person is still using the drawing [imageSrc].
+  ///
+  /// The same drawing is a single file, however many use it.
+  Future<bool> isDrawingUsed(String imageSrc) async {
+    for (final table in const ['product', 'member']) {
+      final rows = await database.query(
+        table,
+        columns: ['id'],
+        where: 'image_src = ? AND deleted_at IS NULL',
+        whereArgs: [imageSrc],
+        limit: 1,
+      );
+      if (rows.isNotEmpty) return true;
+    }
+    return false;
   }
 
   /// There is no foreign key to `product` because sync replaces product rows,
