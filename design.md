@@ -952,8 +952,8 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
 | 2c | Server: syncing | Done |
 | 3a | Small syncs, in parts, that survive dropped connections | Done |
 | | The app syncs with the server | Done |
-| 3b | Connecting the home from its screen | Next |
-| 4 | The server tells open phones that something changed | |
+| 3b | Connecting the home from its screen | Done |
+| 4 | The server tells open phones that something changed | Next |
 | 5 | Online, for our home | |
 | 6 | Accounts, and removing a phone | |
 | 7 | Payments | |
@@ -971,6 +971,11 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
 - **When the server says no:** a wrong clock or a full home is shown and tried again
   later. A version that is too old isn't tried again. A phone that was removed
   disconnects and keeps its list.
+- **Getting in** is done from **Tu hogar**. The first phone connects the household with
+  the setup code. From then on its invites also carry a code for the server, in `code`,
+  which older versions ignore. Someone new joins the household and the server with one
+  scan, and someone who was already in the household only joins the server. Without a
+  connection to make a code, the invite says that it is only good for the same network.
 - **Changing household in the middle of a sync** stops it: reading what to send and saving
   what arrives both check that the household is still the same.
 - Sync over Wi-Fi stays on too, and both can run at once.

@@ -1,0 +1,186 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:heladera_sync/heladera_sync.dart';
+
+import '../../../../core/theme/cafe_theme.dart';
+import '../../../../core/widgets/cafe_button.dart';
+import '../../../../core/widgets/cafe_panel.dart';
+import '../../data/server_sync.dart';
+import '../providers/sync_providers.dart';
+import '../server_messages.dart';
+import 'sync_status_box.dart';
+
+/// Connects the household to the server and says how it is going.
+class ServerSection extends ConsumerStatefulWidget {
+  const ServerSection({
+    required this.sync,
+    required this.onScanInvite,
+    super.key,
+  });
+
+  final ServerSync sync;
+
+  /// For a household that someone else already connected.
+  final VoidCallback onScanInvite;
+
+  @override
+  ConsumerState<ServerSection> createState() => _ServerSectionState();
+}
+
+class _ServerSectionState extends ConsumerState<ServerSection> {
+  bool _connecting = false;
+  bool _syncing = false;
+
+  Future<void> _connect() async {
+    final code = await showDialog<String>(
+      context: context,
+      builder: (_) => const _SetupCodeDialog(),
+    );
+    if (code == null || !mounted) return;
+    setState(() => _connecting = true);
+    String? problem;
+    try {
+      await widget.sync.createHome(code);
+    } on ServerRefusal catch (refusal) {
+      problem = serverRefusalMessage(refusal.reason);
+    } catch (_) {
+      problem = 'No se pudo conectar con el servidor. Probá de nuevo.';
+    }
+    if (!mounted) return;
+    setState(() => _connecting = false);
+    if (problem != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(problem)));
+    }
+  }
+
+  Future<void> _syncNow() async {
+    setState(() => _syncing = true);
+    await widget.sync.sync();
+    if (mounted) setState(() => _syncing = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(serverStateProvider).when(
+          data: (state) => state,
+          loading: () => widget.sync.state,
+          error: (_, __) => widget.sync.state,
+        );
+    return CafePanel(
+      icon: Icons.cloud,
+      title: 'Sincronización por internet',
+      children: state.phase == ServerPhase.disconnected
+          ? _buildDisconnected(context, state)
+          : _buildConnected(context, state),
+    );
+  }
+
+  List<Widget> _buildDisconnected(BuildContext context, ServerState state) => [
+        const Text(
+          'Con el hogar conectado, las listas compartidas se sincronizan desde '
+          'cualquier lugar. Las privadas no salen de este teléfono.',
+        ),
+        const SizedBox(height: 12),
+        if (state.reason != null) ...[
+          SyncStatusBox(
+            icon: Icons.error_outline,
+            text: serverStateMessage(state),
+            color: Theme.of(context).colorScheme.error,
+          ),
+          const SizedBox(height: 12),
+        ],
+        CafeButton(
+          icon: Icons.cloud_upload,
+          label: _connecting ? 'Conectando…' : 'Conectar este hogar',
+          color: CafeButtonColor.leaf,
+          busy: _connecting,
+          onPressed: _connecting ? null : _connect,
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          '¿Alguien de tu hogar ya lo conectó? Escaneá una invitación suya.',
+        ),
+        const SizedBox(height: 8),
+        CafeButton(
+          icon: Icons.qr_code_scanner,
+          label: 'Sumar este teléfono',
+          onPressed: _connecting ? null : widget.onScanInvite,
+        ),
+      ];
+
+  List<Widget> _buildConnected(BuildContext context, ServerState state) {
+    final (icon, color) = switch (state.phase) {
+      ServerPhase.synced => (Icons.check_circle, CafeColors.leaf),
+      ServerPhase.retrying => (Icons.cloud_off, CafeColors.coffee),
+      ServerPhase.refused => (
+          Icons.error_outline,
+          Theme.of(context).colorScheme.error,
+        ),
+      _ => (Icons.sync, CafeColors.coffee),
+    };
+    return [
+      const Text(
+        'El hogar está conectado. Las listas compartidas se sincronizan desde '
+        'cualquier lugar mientras la app está abierta.',
+      ),
+      const SizedBox(height: 12),
+      SyncStatusBox(
+        icon: icon,
+        text: serverStateMessage(state),
+        color: color,
+        lastSyncedAt: state.lastSyncedAt,
+      ),
+      const SizedBox(height: 12),
+      CafeButton(
+        icon: Icons.sync,
+        label: _syncing ? 'Sincronizando…' : 'Sincronizar por internet',
+        color: CafeButtonColor.caramel,
+        busy: _syncing,
+        onPressed: _syncing ? null : _syncNow,
+      ),
+    ];
+  }
+}
+
+class _SetupCodeDialog extends StatefulWidget {
+  const _SetupCodeDialog();
+
+  @override
+  State<_SetupCodeDialog> createState() => _SetupCodeDialogState();
+}
+
+class _SetupCodeDialogState extends State<_SetupCodeDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Conectar este hogar'),
+        content: TextField(
+          controller: _controller,
+          autofocus: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: const InputDecoration(labelText: 'Código de activación'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final code = _controller.text.trim();
+              if (code.isNotEmpty) Navigator.of(context).pop(code);
+            },
+            child: const Text('Conectar'),
+          ),
+        ],
+      );
+}

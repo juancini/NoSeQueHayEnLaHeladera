@@ -22,6 +22,28 @@ void main() {
     expect(decoded.secret, invite.secret);
   });
 
+  test('carries a code for the server, or nothing', () {
+    final invite = HouseholdInvite(
+      householdId: 'household-123',
+      householdName: 'Casa',
+      secret: secret,
+    );
+    expect(invite.toPayload(), isNot(contains('code')));
+    expect(HouseholdInvite.fromPayload(invite.toPayload()).serverCode, isNull);
+
+    final code = base64UrlEncode(List.filled(18, 251));
+    final withCode = invite.withServerCode(code);
+    final decoded = HouseholdInvite.fromPayload(withCode.toPayload());
+    expect((decoded.serverCode, decoded.secret), (code, secret));
+    // A strange one doesn't spoil the rest of the invite.
+    for (final strange in ['', 'short', 'a b' * 10, 'x' * 500]) {
+      final odd = HouseholdInvite.fromPayload(
+        invite.withServerCode(strange).toPayload(),
+      );
+      expect((odd.householdId, odd.serverCode), ('household-123', null));
+    }
+  });
+
   test('continues to read existing v1 JSON invitations', () {
     final payload = jsonEncode({
       'version': 1,

@@ -11,6 +11,8 @@ import '../../../core/database/app_database.dart';
 enum ServerPhase {
   /// This household doesn't use the server, or this phone isn't in yet.
   disconnected,
+
+  /// The first time. Later it keeps saying how the last one went.
   syncing,
   synced,
 
@@ -173,7 +175,10 @@ class ServerSync with WidgetsBindingObserver {
         }
         return;
       }
-      _publish(ServerPhase.syncing);
+      // It syncs often, and saying so every time would only flicker.
+      if (_state.phase == ServerPhase.disconnected) {
+        _publish(ServerPhase.syncing);
+      }
       final server = ServerSyncPeer(send: _send, key: account.key);
       if (account.invite case final code?) {
         await server.acceptInvite(code: code, memberId: account.memberId);
@@ -289,6 +294,12 @@ class ServerSync with WidgetsBindingObserver {
         if (households.isEmpty || saved['member_id'] == null) {
           throw StateError('Primero tenés que crear un hogar');
         }
+        final homeId = households.first['id']! as String;
+        // It is in already, so there is no code to try.
+        if (saved case {_keyName: final key, _homeName: final home}
+            when home == homeId) {
+          return _Account(homeId, saved['member_id']!, key, null);
+        }
         final random = Random.secure();
         final key = saved[_keyName] ??
             base64Url.encode(List.generate(32, (_) => random.nextInt(256)));
@@ -299,12 +310,7 @@ class ServerSync with WidgetsBindingObserver {
           await transaction
               .insert('local_state', {'key': name, 'value': value});
         }
-        return _Account(
-          households.first['id']! as String,
-          saved['member_id']!,
-          key,
-          invite,
-        );
+        return _Account(homeId, saved['member_id']!, key, invite);
       });
 
   /// Only if the household didn't change while asking.

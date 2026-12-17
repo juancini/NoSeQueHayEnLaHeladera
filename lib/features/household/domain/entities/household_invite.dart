@@ -5,13 +5,26 @@ class HouseholdInvite {
     required this.householdId,
     required this.householdName,
     required this.secret,
+    this.serverCode,
   });
 
   static const scheme = 'nsqhelh';
+  static final _code = RegExp(r'^[A-Za-z0-9_=-]{16,64}$');
 
   final String householdId;
   final String householdName;
   final String secret;
+
+  /// Lets one phone into the household's copy on the server. Null when it isn't
+  /// there, and unknown to older versions, which ignore it.
+  final String? serverCode;
+
+  HouseholdInvite withServerCode(String code) => HouseholdInvite(
+        householdId: householdId,
+        householdName: householdName,
+        secret: secret,
+        serverCode: code,
+      );
 
   String toPayload() => Uri(
         scheme: scheme,
@@ -21,6 +34,7 @@ class HouseholdInvite {
           'id': householdId,
           'name': householdName,
           'secret': secret,
+          if (serverCode case final code?) 'code': code,
         },
       ).toString();
 
@@ -42,6 +56,7 @@ class HouseholdInvite {
       uri.queryParameters['id'],
       uri.queryParameters['name'],
       uri.queryParameters['secret'],
+      serverCode: uri.queryParameters['code'],
     );
   }
 
@@ -69,8 +84,9 @@ class HouseholdInvite {
   static HouseholdInvite _fromValues(
     String? householdId,
     String? householdName,
-    String? secret,
-  ) {
+    String? secret, {
+    String? serverCode,
+  }) {
     if (householdId == null ||
         householdId.trim().isEmpty ||
         householdName == null ||
@@ -91,6 +107,8 @@ class HouseholdInvite {
       householdId: householdId,
       householdName: householdName,
       secret: secret,
+      serverCode:
+          serverCode != null && _code.hasMatch(serverCode) ? serverCode : null,
     );
   }
 }

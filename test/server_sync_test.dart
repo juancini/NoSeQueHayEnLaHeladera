@@ -336,14 +336,12 @@ void main() {
     expect(await ana.products, ['Leche', 'Pan']);
   });
 
-  test('syncs by itself: changes, a while later, and on coming back', () async {
+  test('changes go by themselves, and several go together', () async {
     await connectBoth();
-    const soon = Duration(milliseconds: 30);
-
-    // A change goes by itself, and several go together.
+    // Longer than it takes to write them, even on a busy computer.
     ana.open(
       const ServerSyncTimes(
-        afterChange: soon,
+        afterChange: Duration(seconds: 1),
         whileOpen: _never,
         firstRetry: _never,
       ),
@@ -352,25 +350,45 @@ void main() {
     ana.asked.clear();
     await ana.add('Leche');
     await ana.add('Pan');
+    expect(ana.asked, isEmpty);
     await _until(() => ana.asked.contains('POST /sync'));
-    await _until(() => ana.sync.state.phase == ServerPhase.synced);
-    expect(ana.asked.where((path) => path == 'POST /sync'), hasLength(1));
+    await ana.sync.sync();
+    await beto.sync.sync();
+    expect(await beto.products, ['Leche', 'Pan']);
+  });
 
-    // What the others do is found out by asking once in a while.
+  test('asks once in a while, except in the background', () async {
+    await connectBoth();
+    const soon = Duration(milliseconds: 30);
     beto.open(const ServerSyncTimes(afterChange: _never, whileOpen: soon));
     await beto.sync.refresh();
-    expect(await beto.products, ['Leche', 'Pan']);
     await ana.add('Sal');
+    await ana.sync.sync();
     await _until(() async => (await beto.products).contains('Sal'));
 
-    // In the background it rests.
     setForeground(foreground: false);
-    await _until(() => beto.sync.state.phase == ServerPhase.synced);
+    // The one that was halfway ends.
+    await beto.sync.sync();
     final resting = beto.asked.length;
-    await Future<void>.delayed(soon * 5);
+    await Future<void>.delayed(soon * 10);
     expect(beto.asked, hasLength(resting));
     setForeground(foreground: true);
     await _until(() => beto.asked.length > resting);
+  });
+
+  test('joining again when it is already in changes nothing', () async {
+    await connectBoth();
+    final before = await beto.savedAboutServer;
+    final code = (await ana.sync.createInvite())!;
+    await beto.sync.join(code);
+    expect(beto.sync.state.phase, ServerPhase.synced);
+    expect(await beto.savedAboutServer, before);
+    // The code is still good for someone else.
+    final caro = await phone('caro');
+    await caro.households
+        .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
+    await caro.sync.join(code);
+    expect(caro.sync.state.phase, ServerPhase.synced);
   });
 
   test('tries again by itself, waiting longer each time', () async {

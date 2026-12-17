@@ -3,14 +3,19 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:heladera_sync/heladera_sync.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../../../core/theme/cafe_theme.dart';
 import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
 import '../../../../core/widgets/cafe_sign.dart';
+import '../../../sync/data/server_sync.dart';
 import '../../../sync/data/sync_service.dart';
 import '../../../sync/presentation/providers/sync_providers.dart';
+import '../../../sync/presentation/server_messages.dart';
+import '../../../sync/presentation/widgets/server_section.dart';
+import '../../../sync/presentation/widgets/sync_status_box.dart';
 import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
 import '../../domain/entities/household_invite.dart';
 import '../providers/household_providers.dart';
@@ -80,6 +85,32 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     await _reviewInvite(context, ref, payload);
   }
 
+  /// With an invite of someone who is already on the server.
+  Future<void> _addThisPhone(BuildContext context, WidgetRef ref) async {
+    final paste = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.qr_code_scanner),
+              title: const Text('Escanear invitación'),
+              onTap: () => Navigator.of(context).pop(false),
+            ),
+            ListTile(
+              leading: const Icon(Icons.content_paste),
+              title: const Text('Pegar código de invitación'),
+              onTap: () => Navigator.of(context).pop(true),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (paste == null || !context.mounted) return;
+    await (paste ? _pasteInvite(context, ref) : _joinHousehold(context, ref));
+  }
+
   Future<void> _reviewInvite(
     BuildContext context,
     WidgetRef ref,
@@ -100,7 +131,12 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
       final currentHousehold =
           await ref.read(householdRepositoryProvider).current();
       if (!context.mounted) return;
-      if (currentHousehold?.id == invite.householdId) return;
+      if (currentHousehold?.id == invite.householdId) {
+        // The same household: there is nothing to join, but this phone may
+        // still have to get into its copy on the server.
+        await _joinServer(context, ref, invite);
+        return;
+      }
     } catch (error) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -137,6 +173,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     try {
       await ref.read(householdRepositoryProvider).joinFromQr(payload, name);
       ref.invalidate(currentHouseholdProvider);
+      if (context.mounted) await _joinServer(context, ref, invite);
     } catch (error) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -146,10 +183,62 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     }
   }
 
+  Future<void> _joinServer(
+    BuildContext context,
+    WidgetRef ref,
+    HouseholdInvite invite,
+  ) async {
+    final server = ref.read(serverSyncProvider);
+    final code = invite.serverCode;
+    if (server == null || code == null) return;
+    final messenger = ScaffoldMessenger.of(context);
+    await server.join(code);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          switch (server.state.phase) {
+            ServerPhase.synced ||
+            ServerPhase.syncing =>
+              'Este teléfono ya se sincroniza por internet.',
+            ServerPhase.retrying => 'Este teléfono se va a conectar solo cuando '
+                'haya conexión con el servidor.',
+            _ => serverStateMessage(server.state),
+          },
+        ),
+      ),
+    );
+  }
+
+  /// The invite with a code for the server, when the household is there. Without
+  /// a connection it still works for the same network.
+  Future<({String payload, String? warning})> _makeInvite(WidgetRef ref) async {
+    final payload =
+        await ref.read(householdRepositoryProvider).inviteQrPayload();
+    String? problem;
+    try {
+      final code = await ref.read(serverSyncProvider)?.createInvite();
+      if (code == null) return (payload: payload, warning: null);
+      return (
+        payload: HouseholdInvite.fromPayload(payload)
+            .withServerCode(code)
+            .toPayload(),
+        warning: null,
+      );
+    } on ServerRefusal catch (refusal) {
+      problem = serverRefusalMessage(refusal.reason);
+    } catch (_) {
+      problem = 'No hay conexión con el servidor.';
+    }
+    return (
+      payload: payload,
+      warning: '$problem Esta invitación solo sirve para sincronizar en la '
+          'misma red.',
+    );
+  }
+
   Future<void> _showInvite(BuildContext context, WidgetRef ref) async {
     try {
-      final payload =
-          await ref.read(householdRepositoryProvider).inviteQrPayload();
+      final (:payload, :warning) = await _makeInvite(ref);
       if (!context.mounted) return;
       await showDialog<void>(
         context: context,
@@ -171,9 +260,18 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
                   ),
                 ),
               ),
+              if (warning != null) ...[
+                const SizedBox(height: 16),
+                Text(warning),
+              ],
             ],
           ),
           actions: [
+            TextButton(
+              onPressed: () =>
+                  Clipboard.setData(ClipboardData(text: payload)),
+              child: const Text('Copiar'),
+            ),
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('Listo'),
@@ -298,6 +396,14 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
                       else ...[
                         _buildInvite(),
                         const SizedBox(height: 14),
+                        if (ref.watch(serverSyncProvider)
+                            case final server?) ...[
+                          ServerSection(
+                            sync: server,
+                            onScanInvite: () => _addThisPhone(context, ref),
+                          ),
+                          const SizedBox(height: 14),
+                        ],
                         _buildSync(),
                       ],
                       const SizedBox(height: 14),
@@ -504,38 +610,11 @@ class _SyncStatus extends StatelessWidget {
       SyncPhase.synced => CafeColors.leaf,
       _ => CafeColors.coffee,
     };
-    final lastSyncedAt = state.lastSyncedAt;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: CafeColors.cream,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: CafeColors.creamEdge, width: 2),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, color: color),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(status, style: TextStyle(color: color)),
-                if (lastSyncedAt != null) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    'Última sincronización exitosa: '
-                    '${MaterialLocalizations.of(context).formatTimeOfDay(
-                      TimeOfDay.fromDateTime(lastSyncedAt),
-                    )}.',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
+    return SyncStatusBox(
+      icon: icon,
+      text: status,
+      color: color,
+      lastSyncedAt: state.lastSyncedAt,
     );
   }
 }
