@@ -19,6 +19,7 @@ import '../../../sync/presentation/widgets/sync_status_box.dart';
 import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
 import '../../domain/entities/household_invite.dart';
 import '../providers/household_providers.dart';
+import '../widgets/paste_invite_dialog.dart';
 import '../widgets/qr_scanner_page.dart';
 
 class HouseholdPage extends ConsumerStatefulWidget {
@@ -77,10 +78,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
   }
 
   Future<void> _pasteInvite(BuildContext context, WidgetRef ref) async {
-    final payload = await showDialog<String>(
-      context: context,
-      builder: (_) => const _PasteInviteDialog(),
-    );
+    final payload = await askForPastedInvite(context);
     if (payload == null || !context.mounted) return;
     await _reviewInvite(context, ref, payload);
   }
@@ -100,7 +98,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
             ),
             ListTile(
               leading: const Icon(Icons.content_paste),
-              title: const Text('Pegar código de invitación'),
+              title: const Text('Pegar invitación'),
               onTap: () => Navigator.of(context).pop(true),
             ),
           ],
@@ -119,10 +117,10 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     late final HouseholdInvite invite;
     try {
       invite = HouseholdInvite.fromPayload(payload);
-    } catch (error) {
+    } on FormatException {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('La invitación no es válida: $error')),
+          const SnackBar(content: Text(notAnInviteMessage)),
         );
       }
       return;
@@ -444,7 +442,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
           const SizedBox(height: 8),
           CafeButton(
             icon: Icons.content_paste,
-            label: 'Pegar código de invitación',
+            label: 'Pegar invitación',
             onPressed: () => _pasteInvite(context, ref),
           ),
         ],
@@ -725,51 +723,6 @@ class _NameDialogState extends State<_NameDialog> {
             onPressed: () {
               final name = _controller.text.trim();
               if (name.isNotEmpty) Navigator.of(context).pop(name);
-            },
-            child: const Text('Continuar'),
-          ),
-        ],
-      );
-}
-
-class _PasteInviteDialog extends StatefulWidget {
-  const _PasteInviteDialog();
-
-  @override
-  State<_PasteInviteDialog> createState() => _PasteInviteDialogState();
-}
-
-class _PasteInviteDialogState extends State<_PasteInviteDialog> {
-  final _controller = TextEditingController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Pegar invitación'),
-        content: TextField(
-          controller: _controller,
-          autofocus: true,
-          minLines: 2,
-          maxLines: 4,
-          keyboardType: TextInputType.multiline,
-          decoration: const InputDecoration(
-            labelText: 'Código o enlace de invitación',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final payload = _controller.text.trim();
-              if (payload.isNotEmpty) Navigator.of(context).pop(payload);
             },
             child: const Text('Continuar'),
           ),

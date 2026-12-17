@@ -42,6 +42,15 @@ class HouseholdInvite {
       (uri.scheme == scheme && uri.host == 'household') ||
       (uri.scheme == 'https' && uri.path == '/household');
 
+  static bool isInvite(String text) {
+    try {
+      HouseholdInvite.fromPayload(text);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
   factory HouseholdInvite.fromPayload(String payload) {
     if (payload.trimLeft().startsWith('{')) {
       return _fromLegacyJson(payload);

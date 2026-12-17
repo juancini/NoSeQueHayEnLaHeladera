@@ -177,6 +177,47 @@ void main() {
     expect(server.calls.last, 'sync');
   });
 
+  testWidgets('the setup code in the place of an invite says where it goes',
+      (tester) async {
+    for (final withServer in [true, false]) {
+      final (households, _) =
+          await open(tester, household: null, withServer: withServer);
+      await tap(tester, 'Pegar invitación');
+      await tester.enterText(find.byType(TextField), 'codigo-de-prueba-123');
+      await tap(tester, 'Continuar');
+      expect(find.textContaining('Eso no es una invitación'), findsOneWidget);
+      expect(
+        find.textContaining('en Conectar este hogar'),
+        withServer ? findsOneWidget : findsNothing,
+      );
+      expect(find.textContaining('Exception'), findsNothing);
+
+      // What was written is still there, and the right one works.
+      expect(find.text('codigo-de-prueba-123'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), ' ${_invite.toPayload()}');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Eso no es una invitación'), findsNothing);
+      await tap(tester, 'Continuar');
+      expect(find.text('Unirte a este hogar'), findsOneWidget);
+      expect(households.calls, isEmpty);
+    }
+  });
+
+  testWidgets('an invite in the place of the setup code, too', (tester) async {
+    final (_, server) = await open(tester);
+    await tap(tester, 'Conectar este hogar');
+    await tester.enterText(find.byType(TextField), _invite.toPayload());
+    await tap(tester, 'Conectar');
+    expect(find.textContaining('Eso es una invitación'), findsOneWidget);
+    expect(server.calls, isEmpty);
+  });
+
+  testWidgets('scanning something else is explained', (tester) async {
+    await open(tester, household: null, invitePayload: 'https://example.com');
+    expect(find.textContaining('Eso no es una invitación'), findsOneWidget);
+    expect(find.textContaining('Exception'), findsNothing);
+  });
+
   testWidgets('says how it is going, and what to do', (tester) async {
     for (final (state, text) in [
       (const ServerState(ServerPhase.syncing), 'Sincronizando…'),
@@ -280,7 +321,7 @@ void main() {
       final (households, server) = await open(tester);
       server.afterJoining = after;
       await tap(tester, 'Sumar este teléfono');
-      await tap(tester, 'Pegar código de invitación');
+      await tap(tester, 'Pegar invitación');
       await tester.enterText(
         find.byType(TextField).last,
         _invite.withServerCode(_code).toPayload(),

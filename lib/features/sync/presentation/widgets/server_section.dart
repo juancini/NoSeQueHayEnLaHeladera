@@ -5,6 +5,7 @@ import 'package:heladera_sync/heladera_sync.dart';
 import '../../../../core/theme/cafe_theme.dart';
 import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
+import '../../../household/domain/entities/household_invite.dart';
 import '../../data/server_sync.dart';
 import '../providers/sync_providers.dart';
 import '../server_messages.dart';
@@ -152,6 +153,7 @@ class _SetupCodeDialog extends StatefulWidget {
 
 class _SetupCodeDialogState extends State<_SetupCodeDialog> {
   final _controller = TextEditingController();
+  String? _problem;
 
   @override
   void dispose() {
@@ -159,15 +161,39 @@ class _SetupCodeDialogState extends State<_SetupCodeDialog> {
     super.dispose();
   }
 
+  void _connect() {
+    final code = _controller.text.trim();
+    if (code.isEmpty) return;
+    if (HouseholdInvite.isInvite(code)) {
+      setState(
+        () => _problem = 'Eso es una invitación. Cancelá y tocá Sumar este '
+            'teléfono.',
+      );
+      return;
+    }
+    Navigator.of(context).pop(code);
+  }
+
   @override
   Widget build(BuildContext context) => AlertDialog(
         title: const Text('Conectar este hogar'),
+        scrollable: true,
         content: TextField(
           controller: _controller,
           autofocus: true,
           autocorrect: false,
           enableSuggestions: false,
-          decoration: const InputDecoration(labelText: 'Código de activación'),
+          onChanged: (_) {
+            if (_problem != null) setState(() => _problem = null);
+          },
+          decoration: InputDecoration(
+            labelText: 'Código de activación',
+            helperText: 'Lo tiene quien maneja el servidor. No es una '
+                'invitación.',
+            helperMaxLines: 3,
+            errorText: _problem,
+            errorMaxLines: 4,
+          ),
         ),
         actions: [
           TextButton(
@@ -175,10 +201,7 @@ class _SetupCodeDialogState extends State<_SetupCodeDialog> {
             child: const Text('Cancelar'),
           ),
           FilledButton(
-            onPressed: () {
-              final code = _controller.text.trim();
-              if (code.isNotEmpty) Navigator.of(context).pop(code);
-            },
+            onPressed: _connect,
             child: const Text('Conectar'),
           ),
         ],

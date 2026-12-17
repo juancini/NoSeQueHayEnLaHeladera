@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import 'paste_invite_dialog.dart';
+
 class QrScannerPage extends StatefulWidget {
   const QrScannerPage({super.key});
 
@@ -48,15 +50,12 @@ class _QrScannerPageState extends State<QrScannerPage> {
         floatingActionButton: FloatingActionButton.extended(
           onPressed: _pasteInvite,
           icon: const Icon(Icons.content_paste),
-          label: const Text('Pegar código'),
+          label: const Text('Pegar invitación'),
         ),
       );
 
   Future<void> _pasteInvite() async {
-    final payload = await showDialog<String>(
-      context: context,
-      builder: (_) => const _PasteInviteDialog(),
-    );
+    final payload = await askForPastedInvite(context);
     if (payload != null && mounted) {
       Navigator.of(context).pop(payload);
     }
@@ -83,62 +82,18 @@ class _CameraError extends StatelessWidget {
               const SizedBox(height: 16),
               Text(
                 permissionDenied
-                    ? 'No hay permiso para usar la cámara. Podés habilitarlo en la configuración del teléfono o pegar el código.'
-                    : 'No se pudo iniciar la cámara. Podés intentarlo de nuevo o pegar el código.',
+                    ? 'No hay permiso para usar la cámara. Podés habilitarlo en la configuración del teléfono o pegar la invitación.'
+                    : 'No se pudo iniciar la cámara. Podés intentarlo de nuevo o pegar la invitación.',
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: onPaste,
                 icon: const Icon(Icons.content_paste),
-                label: const Text('Pegar código'),
+                label: const Text('Pegar invitación'),
               ),
             ],
           ),
         ),
-      );
-}
-
-class _PasteInviteDialog extends StatefulWidget {
-  const _PasteInviteDialog();
-
-  @override
-  State<_PasteInviteDialog> createState() => _PasteInviteDialogState();
-}
-
-class _PasteInviteDialogState extends State<_PasteInviteDialog> {
-  final _controller = TextEditingController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Pegar invitación'),
-        content: TextField(
-          controller: _controller,
-          autofocus: true,
-          minLines: 2,
-          maxLines: 4,
-          decoration: const InputDecoration(
-            labelText: 'Código o enlace de invitación',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final payload = _controller.text.trim();
-              if (payload.isNotEmpty) Navigator.of(context).pop(payload);
-            },
-            child: const Text('Continuar'),
-          ),
-        ],
       );
 }

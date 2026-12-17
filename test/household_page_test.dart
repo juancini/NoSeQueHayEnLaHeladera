@@ -244,10 +244,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Pegar código de invitación'));
+    await tester.tap(find.text('Pegar invitación'));
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.widgetWithText(TextField, 'Código o enlace de invitación'),
+      find.widgetWithText(TextField, 'Invitación'),
       _HouseholdRepository.invitePayload,
     );
     await tester.tap(find.text('Continuar'));
