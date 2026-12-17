@@ -219,6 +219,21 @@ void main() {
     }
   });
 
+  testWidgets('fits a narrow phone with large text', (tester) async {
+    for (final state in [
+      const ServerState(ServerPhase.disconnected, reason: 'key'),
+      const ServerState(ServerPhase.refused, reason: 'no_space'),
+    ]) {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await open(tester, state: state);
+      tester.view.physicalSize = const Size(320, 2400);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Sincronización por internet'), findsOneWidget);
+    }
+  });
+
   testWidgets('an invite also lets into the server', (tester) async {
     await open(tester, state: const ServerState(ServerPhase.synced));
     final invite = await copyInvite(tester);

@@ -8,6 +8,7 @@ import 'package:shelf/shelf.dart';
 
 import 'attempt_limiter.dart';
 import 'home_store.dart';
+import 'news.dart';
 import 'refusal.dart';
 import 'registry.dart';
 
@@ -17,11 +18,13 @@ class HeladeraServer {
   HeladeraServer(
     this._registry,
     this._homes, {
+    News? news,
     String? setupCode,
     String Function(Request request) addressOf = _connectionAddress,
     void Function(String line) log = _toStandardOutput,
     DateTime Function() now = DateTime.now,
-  })  : _setupCode = setupCode,
+  })  : _news = news ?? News(),
+        _setupCode = setupCode,
         _addressOf = addressOf,
         _log = log,
         _now = now,
@@ -40,11 +43,15 @@ class HeladeraServer {
 
   final Registry _registry;
   final HomeStore _homes;
+  final News _news;
   final String? _setupCode;
   final String Function(Request request) _addressOf;
   final void Function(String line) _log;
   final DateTime Function() _now;
   final AttemptLimiter _limiter;
+
+  /// Ends what never ends by itself, so that the server can stop.
+  Future<void> close() => _news.close();
 
   Future<Response> call(Request request) async {
     Response response;
@@ -142,9 +149,23 @@ class HeladeraServer {
 
         case ('POST', '/sync'):
           final data = await _read(request, _maxSyncBytes);
-          return await _homes.use(
+          final answer = await _homes.use(
             phone.homeId,
-            (home) async => _json(200, await home.exchange(id, data)),
+            (home) => home.exchange(id, data),
+          );
+          if (data['changes'] case [_, ...]) _news.tellOthers(phone);
+          return _json(200, answer);
+
+        case ('GET', '/sync/news'):
+          return Response.ok(
+            _news.listen(phone),
+            headers: {
+              'content-type': 'text/plain',
+              // Nobody in between should keep it for later.
+              'cache-control': 'no-store',
+              'x-accel-buffering': 'no',
+            },
+            context: {'shelf.io.buffer_output': false},
           );
 
         case ('POST', _) when imageHash != null:

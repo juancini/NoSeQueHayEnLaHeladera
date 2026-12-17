@@ -104,6 +104,7 @@ void main() {
   late Directory homesFolder;
   late Registry registry;
   late HomeStore homes;
+  late News news;
   late HeladeraServer server;
   late Duration ahead;
   late List<String> log;
@@ -116,6 +117,7 @@ void main() {
   HeladeraServer openServer() => HeladeraServer(
         registry,
         homes,
+        news: news,
         setupCode: _setupCode,
         log: log.add,
         now: now,
@@ -163,6 +165,7 @@ void main() {
       '${directory.path}/central.sqlite',
     );
     homes = openHomes();
+    news = News(heartbeat: const Duration(milliseconds: 50));
     server = openServer();
     ana = await phone(1, 1, 'Ana');
     beto = await phone(1, 2, 'Beto');
@@ -170,6 +173,7 @@ void main() {
     await beto.accept(await ana.invite());
   });
   tearDown(() async {
+    await server.close();
     await homes.close();
     await registry.close();
     await directory.delete(recursive: true);
@@ -439,6 +443,93 @@ void main() {
       await homes.closeIdle();
       expect(homes.openCount, 1);
     });
+  });
+
+  test('the others know at once that something changed, and nothing else',
+      () async {
+    final eva = await phone(2, 3, 'Eva');
+    await eva.createHome(_setupCode);
+    // The first time, each one brings their own name.
+    for (final phone in [ana, beto, eva]) {
+      await phone.sync();
+    }
+    final heard = {'ana': 0, 'beto': 0, 'eva': 0};
+    final raw = <int>[];
+    for (final (name, phone) in [('ana', ana), ('beto', beto), ('eva', eva)]) {
+      final listening = phone.peer.news((path, {required headers}) async {
+        final answer = await openTo(() => server)(path, headers: headers);
+        return (
+          status: answer.status,
+          body: answer.body.map((chunk) {
+            raw.addAll(chunk);
+            return chunk;
+          }),
+        );
+      }).listen((changed) {
+        if (changed) heard[name] = heard[name]! + 1;
+      });
+      addTearDown(listening.cancel);
+    }
+    await pumpEventQueue();
+    expect(news.listenerCount, 3);
+
+    await ana.save('milk', 'Leche', at: 10);
+    await ana.sync();
+    await pumpEventQueue();
+    expect(heard, {'ana': 0, 'beto': 1, 'eva': 0});
+    expect(String.fromCharCodes(raw), matches(r'^[.!]+$'));
+
+    // Finding out what it was is not news for anyone.
+    await beto.sync();
+    await ana.sync();
+    await pumpEventQueue();
+    expect(heard, {'ana': 0, 'beto': 1, 'eva': 0});
+  });
+
+  test('only phones that are in can listen, one request each', () async {
+    final open = openTo(() => server);
+    final intruder = await phone(1, 4, 'Intruso');
+    await expectLater(
+      intruder.peer.news(open).first,
+      _refusal(401, 'key'),
+    );
+    var ended = false;
+    final first = ana.peer.news(open).listen(null, onDone: () => ended = true);
+    await pumpEventQueue();
+    final second = ana.peer.news(open).listen(null);
+    await pumpEventQueue();
+    expect((ended, news.listenerCount), (true, 1));
+
+    await second.cancel();
+    await first.cancel();
+    expect(news.listenerCount, 0);
+  });
+
+  test('says that it is still there, and ends when the server stops', () async {
+    final heard = <bool>[];
+    var ended = false;
+    ana.peer
+        .news(openTo(() => server))
+        .listen(heard.add, onDone: () => ended = true);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(heard.length, greaterThan(2));
+    expect(heard, everyElement(isFalse));
+    await server.close();
+    await pumpEventQueue();
+    expect(ended, isTrue);
+  });
+
+  test('giving up while connecting leaves nothing open', () async {
+    final arrived = Completer<void>();
+    final listening = ana.peer.news((path, {required headers}) async {
+      await arrived.future;
+      return openTo(() => server)(path, headers: headers);
+    }).listen(null);
+    await pumpEventQueue();
+    await listening.cancel();
+    arrived.complete();
+    await pumpEventQueue();
+    expect(news.listenerCount, 0);
   });
 
   test('a phone with the wrong time is told so', () async {

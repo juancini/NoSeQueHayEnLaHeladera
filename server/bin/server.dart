@@ -35,8 +35,9 @@ Future<void> main() async {
     const Duration(minutes: 1),
     (_) => unawaited(homes.closeIdle()),
   );
+  final heladera = HeladeraServer(registry, homes, setupCode: setupCode);
   final server = await shelf_io.serve(
-    HeladeraServer(registry, homes, setupCode: setupCode).call,
+    heladera.call,
     InternetAddress.anyIPv4,
     port,
   );
@@ -51,7 +52,13 @@ Future<void> main() async {
     ProcessSignal.sigterm.watch().first,
   ]);
   closeIdle.cancel();
-  await server.close();
+  await heladera.close();
+  // Lets the requests that are halfway end, but not for ever.
+  try {
+    await server.close().timeout(const Duration(seconds: 5));
+  } on TimeoutException {
+    await server.close(force: true);
+  }
   await homes.close();
   await registry.close();
   exit(0);

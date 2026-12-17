@@ -13,6 +13,18 @@ typedef ServerSend = Future<({int status, Uint8List body})> Function(
   required List<int> body,
 });
 
+/// Opens a request whose answer arrives little by little.
+typedef ServerOpen = Future<({int status, Stream<List<int>> body})> Function(
+  String path, {
+  required Map<String, String> headers,
+});
+
+/// What the server says in the request that stays open.
+abstract final class ServerNews {
+  static const stillHere = '.';
+  static const changed = '!';
+}
+
 /// The server, as one more device to sync with.
 ///
 /// The connection is encrypted and proves who the server is, so unlike a phone
@@ -34,6 +46,54 @@ class ServerSyncPeer implements SyncPeer {
     }
     return id;
   }
+
+  /// Says `true` when something changed on the server, and `false` now and then
+  /// just to say that it is still there. It ends when the connection does.
+  Stream<bool> news(ServerOpen open) {
+    StreamSubscription<List<int>>? body;
+    var cancelled = false;
+    late final StreamController<bool> news;
+
+    Future<void> start() async {
+      try {
+        final answer = await open('/sync/news', headers: _headers);
+        if (answer.status != HttpStatus.ok) {
+          final body = await answer.body.expand((chunk) => chunk).toList();
+          throw ServerRefusal.from(answer.status, body);
+        }
+        body = answer.body.listen(
+          (chunk) => news.add(
+            utf8
+                .decode(chunk, allowMalformed: true)
+                .contains(ServerNews.changed),
+          ),
+          onError: news.addError,
+          onDone: news.close,
+        );
+        // Nobody was waiting for it any more. It would stay open for ever.
+        if (cancelled) await body?.cancel();
+      } catch (error, stackTrace) {
+        if (cancelled) return;
+        news.addError(error, stackTrace);
+        await news.close();
+      }
+    }
+
+    news = StreamController(
+      onListen: start,
+      onCancel: () {
+        cancelled = true;
+        return body?.cancel();
+      },
+    );
+    return news.stream;
+  }
+
+  Map<String, String> get _headers => {
+        HttpHeaders.authorizationHeader: 'Bearer $_key',
+        'x-protocol': '$syncProtocolVersion',
+        'x-time': '${DateTime.now().millisecondsSinceEpoch}',
+      };
 
   /// Takes a household to the server. [setupCode] is the one of whoever runs it.
   ///
@@ -117,12 +177,7 @@ class ServerSyncPeer implements SyncPeer {
     final answer = await _send(
       method,
       path,
-      headers: {
-        HttpHeaders.authorizationHeader: 'Bearer $_key',
-        'x-protocol': '$syncProtocolVersion',
-        'x-time': '${DateTime.now().millisecondsSinceEpoch}',
-        ...headers,
-      },
+      headers: {..._headers, ...headers},
       body: body,
     );
     if (answer.status != HttpStatus.ok) {
@@ -156,6 +211,20 @@ class ServerSyncPeer implements SyncPeer {
       };
 
   static const _maxAnswerBytes = 10 * 1024 * 1024;
+
+  /// The same as [over], for requests that stay open.
+  static ServerOpen openOver(HttpClient client, Uri address) => (
+        path, {
+        required headers,
+      }) async {
+        final request = await client
+            .getUrl(address.resolve(path))
+            .timeout(const Duration(seconds: 15));
+        headers.forEach(request.headers.set);
+        final response =
+            await request.close().timeout(const Duration(seconds: 30));
+        return (status: response.statusCode, body: response);
+      };
 }
 
 /// The server understood and said no, or couldn't answer now.

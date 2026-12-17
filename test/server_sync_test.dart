@@ -77,9 +77,15 @@ class _Phone {
       firstRetry: _never,
       longestRetry: _never,
     ),
+    ServerOpen? listen,
   ]) {
-    final sync =
-        ServerSync(database, drawings: drawings, send: send, times: times);
+    final sync = ServerSync(
+      database,
+      drawings: drawings,
+      send: send,
+      open: listen,
+      times: times,
+    );
     addTearDown(sync.dispose);
     return _sync = sync;
   }
@@ -121,6 +127,7 @@ void main() {
   late Registry registry;
   late HomeStore homes;
   late HeladeraServer server;
+  late News news;
   late _Phone ana;
   late _Phone beto;
 
@@ -144,6 +151,14 @@ void main() {
     return _Phone(database, directory, sendTo(() => server));
   }
 
+  HeladeraServer newServer() => HeladeraServer(
+        registry,
+        homes,
+        news: news,
+        setupCode: _setupCode,
+        log: (_) {},
+      );
+
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -153,12 +168,8 @@ void main() {
     registry =
         await Registry.open(databaseFactoryFfi, '${root.path}/central.sqlite');
     homes = HomeStore(Directory('${root.path}/homes'), databaseFactoryFfi);
-    server = HeladeraServer(
-      registry,
-      homes,
-      setupCode: _setupCode,
-      log: (_) {},
-    );
+    news = News();
+    server = newServer();
     ana = await phone('ana');
     beto = await phone('beto');
     await ana.households.createHousehold('Casa', 'Ana');
@@ -166,6 +177,7 @@ void main() {
         .joinFromQr(await ana.households.inviteQrPayload(), 'Beto');
   });
   tearDown(() async {
+    await server.close();
     await homes.close();
     await registry.close();
     await root.delete(recursive: true);
@@ -374,6 +386,115 @@ void main() {
     expect(beto.asked, hasLength(resting));
     setForeground(foreground: true);
     await _until(() => beto.asked.length > resting);
+  });
+
+  group('news', () {
+    /// Only news can make anything happen here.
+    const onlyNews = ServerSyncTimes(
+      afterChange: Duration(milliseconds: 10),
+      whileOpen: _never,
+      firstRetry: Duration(milliseconds: 50),
+    );
+
+    test('what one does, the others see at once', () async {
+      await connectBoth();
+      for (final phone in [ana, beto]) {
+        await phone.open(onlyNews, openTo(() => server)).refresh();
+      }
+      await _until(() => news.listenerCount == 2);
+      await ana.add('Leche', drawing: 'leche');
+      await _until(() async => (await beto.products).contains('Leche'));
+      await beto.add('Pan');
+      await _until(() async => (await ana.products).contains('Pan'));
+
+      // And then they leave each other alone.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      final asked = (ana.asked.length, beto.asked.length);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect((ana.asked.length, beto.asked.length), asked);
+    });
+
+    test('what happened while connecting is not missed', () async {
+      await connectBoth();
+      final open = openTo(() => server);
+      beto.open(onlyNews, (path, {required headers}) async {
+        // Beto has just synced, and can't hear yet.
+        await ana.add('Leche');
+        await ana.sync.sync();
+        return open(path, headers: headers);
+      });
+      await beto.sync.refresh();
+      await _until(() async => (await beto.products).contains('Leche'));
+    });
+
+    test('listens again when the server comes back', () async {
+      await connectBoth();
+      await beto.open(onlyNews, openTo(() => server)).refresh();
+      await _until(() => news.listenerCount == 1);
+      await server.close();
+      news = News();
+      server = newServer();
+      await _until(() => news.listenerCount == 1);
+      await ana.add('Leche');
+      await ana.sync.sync();
+      await _until(() async => (await beto.products).contains('Leche'));
+    });
+
+    test('notices a connection that died without saying so', () async {
+      await connectBoth();
+      var opened = 0;
+      beto.open(
+        const ServerSyncTimes(
+          afterChange: _never,
+          whileOpen: _never,
+          firstRetry: Duration(milliseconds: 20),
+          silence: Duration(milliseconds: 100),
+        ),
+        (path, {required headers}) async {
+          opened++;
+          return (status: 200, body: StreamController<List<int>>().stream);
+        },
+      );
+      await beto.sync.refresh();
+      await _until(() => opened >= 2);
+    });
+
+    test('does not listen in the background or once it is out', () async {
+      await connectBoth();
+      await beto.open(onlyNews, openTo(() => server)).refresh();
+      await _until(() => news.listenerCount == 1);
+      setForeground(foreground: false);
+      await _until(() => news.listenerCount == 0);
+      setForeground(foreground: true);
+      await _until(() => news.listenerCount == 1);
+
+      await beto.households.createHousehold('Otra', 'Beto');
+      await beto.sync.refresh();
+      await _until(() => news.listenerCount == 0);
+    });
+
+    test('without news, it still asks once in a while', () async {
+      await connectBoth();
+      var tries = 0;
+      beto.open(
+        const ServerSyncTimes(
+          afterChange: _never,
+          whileOpen: Duration(milliseconds: 30),
+          firstRetry: _never,
+          longestRetry: _never,
+        ),
+        (path, {required headers}) async {
+          tries++;
+          throw const SocketException('x');
+        },
+      );
+      await beto.sync.refresh();
+      await ana.add('Leche');
+      await ana.sync.sync();
+      await _until(() async => (await beto.products).contains('Leche'));
+      expect(tries, 1);
+      expect(beto.sync.state.phase, ServerPhase.synced);
+    });
   });
 
   test('joining again when it is already in changes nothing', () async {

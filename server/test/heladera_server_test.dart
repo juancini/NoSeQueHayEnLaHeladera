@@ -58,6 +58,7 @@ void main() {
     );
   });
   tearDown(() async {
+    await server.close();
     await registry.close();
     await directory.delete(recursive: true);
   });

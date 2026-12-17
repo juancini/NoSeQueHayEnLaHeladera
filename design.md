@@ -953,8 +953,8 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
 | 3a | Small syncs, in parts, that survive dropped connections | Done |
 | | The app syncs with the server | Done |
 | 3b | Connecting the home from its screen | Done |
-| 4 | The server tells open phones that something changed | Next |
-| 5 | Online, for our home | |
+| 4 | The server tells open phones that something changed | Done |
+| 5 | Online, for our home | Next |
 | 6 | Accounts, and removing a phone | |
 | 7 | Payments | |
 
@@ -962,9 +962,14 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
 
 `ServerSync` decides when to sync and what to do when it doesn't work.
 
-- **When:** on opening the app or coming back to it, 0.7 seconds after a change, and
-  every minute while it is open. After a failure, in 5 seconds, then 10, up to a minute.
-  In the background it rests.
+- **When:** on opening the app or coming back to it, 0.3 seconds after a change, and when
+  the server says that something changed. Also every minute while it can't hear the
+  server, and every ten when it can, just in case. After a failure, in 5 seconds, then
+  10, up to a minute. In the background it rests.
+- **News:** the phone keeps a request open, `GET /sync/news`, that never ends. The server
+  writes `!` in it when someone else saved something, and `.` every 25 seconds so that
+  nobody in between closes it. It never says what changed. If a minute goes by without
+  hearing anything, the phone opens it again.
 - **What the phone saves** is in `local_state`: its key, the household it got into, and
   the invite code while it hasn't been used. Changing household deletes them. The key is
   saved before asking, so losing the answer doesn't lock the phone out.
@@ -1034,6 +1039,23 @@ sequenceDiagram
   S-->>A: {its changes, how far they go}
   A->>A: Merges them and remembers how far it got
   Note over A,S: If something was left for another part, again from the manifest
+```
+
+### How one finds out what the other did
+
+```mermaid
+sequenceDiagram
+  participant A as Ana's phone
+  participant S as Server
+  participant B as Beto's phone
+  B->>S: GET /sync/news
+  S-->>B: . (still here, every 25 seconds)
+  A->>A: Buys milk, and waits 0.3 seconds for more
+  A->>S: One sync
+  S->>S: Merges it
+  S-->>B: ! (something changed)
+  B->>S: One sync
+  S-->>B: The milk
 ```
 
 ### Two phones adding something at once

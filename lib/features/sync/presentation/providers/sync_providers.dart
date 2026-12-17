@@ -64,6 +64,7 @@ final serverSyncProvider = Provider<ServerSync?>((ref) {
     ref.watch(appDatabaseProvider),
     drawings: ref.watch(drawingImageStorageProvider),
     send: ServerSyncPeer.over(client, address),
+    open: ServerSyncPeer.openOver(client, address),
   );
   ref.onDispose(() {
     client.close(force: true);

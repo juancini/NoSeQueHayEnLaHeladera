@@ -22,6 +22,24 @@ Para ver dos teléfonos de mentira que nunca se encuentran y terminan iguales:
 dart run example/dos_telefonos.dart
 ```
 
+## Probarlo con la app
+
+En la computadora, con el teléfono en la misma red Wi-Fi:
+
+```sh
+cd server
+HELADERA_SETUP_CODE=un-codigo-bien-largo dart run bin/server.dart
+```
+
+Y en otra terminal, desde la carpeta del proyecto, con la IP de la computadora:
+
+```sh
+flutter run --dart-define=HELADERA_SERVER=http://192.168.1.20:8080
+```
+
+En **Tu hogar** aparece **Sincronización por internet**. El primer teléfono conecta el
+hogar con el código, y los demás entran con una invitación suya.
+
 ## Configuración
 
 Se lee de variables de entorno:
@@ -39,6 +57,8 @@ Se lee de variables de entorno:
 - `POST /invites`: un código para sumar un teléfono, que sirve una vez y por un día.
   Necesita la clave del teléfono en `Authorization: Bearer …`.
 - `POST /invites/accept`: conecta un teléfono con ese código.
+- `GET /sync/news`: un pedido que queda abierto. Escribe `!` cuando otro teléfono del
+  hogar cambió algo, y `.` cada 25 segundos para que no se corte.
 - `GET /sync`, `POST /sync/manifest`, `/sync/images/…` y `POST /sync`: lo mismo que se
   piden dos teléfonos entre sí. Necesitan la clave, la versión de los mensajes en
   `X-Protocol` y la hora del teléfono en `X-Time`.

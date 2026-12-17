@@ -28,3 +28,12 @@ ServerSend sendTo(HeladeraServer Function() server) => (
       await response.read().forEach(bytes.add);
       return (status: response.statusCode, body: bytes.takeBytes());
     };
+
+/// Opens a request that never ends, in the same way.
+ServerOpen openTo(HeladeraServer Function() server) =>
+    (path, {required headers}) async {
+      final response = await server()(
+        Request('GET', Uri.parse('http://server$path'), headers: headers),
+      );
+      return (status: response.statusCode, body: response.read());
+    };

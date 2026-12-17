@@ -36,8 +36,10 @@ class ServerState {
 /// How long to wait for each thing.
 class ServerSyncTimes {
   const ServerSyncTimes({
-    this.afterChange = const Duration(milliseconds: 700),
+    this.afterChange = const Duration(milliseconds: 300),
     this.whileOpen = const Duration(minutes: 1),
+    this.whileListening = const Duration(minutes: 10),
+    this.silence = const Duration(seconds: 60),
     this.firstRetry = const Duration(seconds: 5),
     this.longestRetry = const Duration(minutes: 1),
   });
@@ -45,8 +47,15 @@ class ServerSyncTimes {
   /// Several changes in a row go together.
   final Duration afterChange;
 
-  /// What the others do is only known by asking.
+  /// Without news from the server, what the others do is only known by asking.
   final Duration whileOpen;
+
+  /// With news there is no need, but it doesn't hurt.
+  final Duration whileListening;
+
+  /// The server says something more often than this. If it doesn't, the
+  /// connection was lost without anyone noticing.
+  final Duration silence;
   final Duration firstRetry;
   final Duration longestRetry;
 }
@@ -60,8 +69,10 @@ class ServerSync with WidgetsBindingObserver {
     this._database, {
     required DrawingStore drawings,
     required ServerSend send,
+    ServerOpen? open,
     ServerSyncTimes times = const ServerSyncTimes(),
   })  : _send = send,
+        _open = open,
         _times = times,
         _client = SyncClient(
           SyncStore(_database, imageStorage: drawings),
@@ -82,6 +93,7 @@ class ServerSync with WidgetsBindingObserver {
 
   final AppDatabase _database;
   final ServerSend _send;
+  final ServerOpen? _open;
   final ServerSyncTimes _times;
   final SyncClient _client;
   final _states = StreamController<ServerState>.broadcast();
@@ -100,6 +112,12 @@ class ServerSync with WidgetsBindingObserver {
   Timer? _changed;
   Timer? _next;
   late Duration _retry = _times.firstRetry;
+
+  /// The request that stays open, to know at once when something changes.
+  StreamSubscription<bool>? _news;
+  Timer? _silence;
+  Timer? _listenAgain;
+  late Duration _listenRetry = _times.firstRetry;
 
   ServerState get state => _state;
   Stream<ServerState> get states => _states.stream;
@@ -137,6 +155,7 @@ class ServerSync with WidgetsBindingObserver {
   Future<void> refresh() {
     _generation++;
     _retry = _times.firstRetry;
+    _stopListening();
     _state = const ServerState(ServerPhase.disconnected);
     return sync();
   }
@@ -193,6 +212,7 @@ class ServerSync with WidgetsBindingObserver {
       _retry = _times.firstRetry;
       _lastSyncedAt = DateTime.now();
       _publish(ServerPhase.synced);
+      _listen(server);
     } on ServerRefusal catch (refusal) {
       if (isCurrent()) await _onRefusal(refusal);
     } catch (error, stackTrace) {
@@ -213,6 +233,7 @@ class ServerSync with WidgetsBindingObserver {
         // This phone isn't in. What it has stays here.
         await _forget();
         _isConnected = false;
+        _stopListening();
         _publish(ServerPhase.disconnected, refusal.reason);
       case _ when refusal.isTemporary:
         _publish(ServerPhase.retrying, refusal.reason);
@@ -226,7 +247,10 @@ class ServerSync with WidgetsBindingObserver {
     if (_disposed || !_inForeground || !_isConnected) return;
     switch (_state.phase) {
       case ServerPhase.synced:
-        _next = Timer(_times.whileOpen, () => unawaited(sync()));
+        _next = Timer(
+          _news == null ? _times.whileOpen : _times.whileListening,
+          () => unawaited(sync()),
+        );
       case ServerPhase.refused when _state.reason == 'protocol':
         // Only updating the app helps.
         break;
@@ -235,6 +259,57 @@ class ServerSync with WidgetsBindingObserver {
         final doubled = _retry * 2;
         _retry = doubled > _times.longestRetry ? _times.longestRetry : doubled;
     }
+  }
+
+  // News
+
+  /// Keeps a request open to know at once when something changes.
+  void _listen(ServerSyncPeer server) {
+    final open = _open;
+    if (open == null ||
+        _news != null ||
+        !_inForeground ||
+        (_listenAgain?.isActive ?? false)) {
+      return;
+    }
+    var isFirst = true;
+    _news = server.news(open).listen(
+      (changed) {
+        _listenRetry = _times.firstRetry;
+        _waitForSilence();
+        // Something may have changed just before this was open.
+        if (changed || isFirst) unawaited(sync());
+        isFirst = false;
+      },
+      onError: (_) => _lostNews(),
+      onDone: _lostNews,
+      cancelOnError: true,
+    );
+    _waitForSilence();
+  }
+
+  void _waitForSilence() {
+    _silence?.cancel();
+    _silence = Timer(_times.silence, _lostNews);
+  }
+
+  /// Without news it goes on by asking, and tries to listen again in a while.
+  void _lostNews() {
+    _stopListening();
+    if (_disposed || !_inForeground || !_isConnected) return;
+    // It was counting on the news to ask less often.
+    if (_state.phase == ServerPhase.synced) _scheduleNext();
+    _listenAgain = Timer(_listenRetry, () => unawaited(sync()));
+    final doubled = _listenRetry * 2;
+    _listenRetry =
+        doubled > _times.longestRetry ? _times.longestRetry : doubled;
+  }
+
+  void _stopListening() {
+    _silence?.cancel();
+    _listenAgain?.cancel();
+    unawaited(_news?.cancel());
+    _news = null;
   }
 
   // Getting in
@@ -342,9 +417,11 @@ class ServerSync with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused) {
       _inForeground = false;
       _next?.cancel();
+      _stopListening();
     } else if (state == AppLifecycleState.resumed && !_inForeground) {
       _inForeground = true;
       _retry = _times.firstRetry;
+      _listenRetry = _times.firstRetry;
       if (_isConnected) unawaited(sync());
     }
   }
@@ -359,6 +436,7 @@ class ServerSync with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _changed?.cancel();
     _next?.cancel();
+    _stopListening();
     await _localChanges.cancel();
     await _states.close();
   }
