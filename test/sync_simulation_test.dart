@@ -15,8 +15,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 /// People using the app at random for a while, with connections that drop.
 ///
 /// In the end everyone has to see the same, with nothing missing, whether they
-/// sync with each other or only through one device that answers and never asks,
-/// like the server.
+/// sync with each other, only through one device that answers and never asks,
+/// like the server, or both ways at once.
 void main() {
   setUpAll(() {
     sqfliteFfiInit();
@@ -24,13 +24,16 @@ void main() {
   });
 
   // To look for something rare, put a bigger number.
-  const weeks = 6;
+  const weeks = 4;
   for (var seed = 0; seed < weeks; seed++) {
-    for (final server in [true, false]) {
+    for (final (way, server, wifi) in [
+      ('through a server', true, false),
+      ('between phones', false, true),
+      ('both ways', true, true),
+    ]) {
       test(
-        '${server ? 'through a server' : 'between phones'}, everyone ends up '
-        'with the same, week $seed',
-        () => _week(seed, server: server),
+        '$way, everyone ends up with the same, week $seed',
+        () => _week(seed, server: server, wifi: wifi),
         // A slow computer is not a failure.
         timeout: const Timeout(Duration(minutes: 3)),
       );
@@ -38,7 +41,11 @@ void main() {
   }
 }
 
-Future<void> _week(int seed, {required bool server}) async {
+Future<void> _week(
+  int seed, {
+  required bool server,
+  required bool wifi,
+}) async {
   final random = Random(seed);
   final root = await Directory.systemTemp.createTemp('simulation-');
   addTearDown(() => root.delete(recursive: true));
@@ -56,13 +63,12 @@ Future<void> _week(int seed, {required bool server}) async {
   final deleted = <String>{};
   final away = <_Phone>{};
   Future<void> sync(_Phone person, {double drops = 0}) async {
-    final others = server
-        ? [hub]
-        : [
-            for (final other in people)
-              if (other != person && !away.contains(other)) other,
-          ]
-      ..shuffle(random);
+    final others = [
+      if (server) hub,
+      if (wifi)
+        for (final other in people)
+          if (other != person && !away.contains(other)) other,
+    ]..shuffle(random);
     for (final other in others) {
       try {
         // Small parts, so that most syncs take a few.

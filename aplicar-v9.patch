@@ -1,0 +1,1549 @@
+diff --git a/design.md b/design.md
+index 5ef48dd..fb0ab1e 100644
+--- a/design.md
++++ b/design.md
+@@ -117,8 +117,8 @@ An app that remembers for you what needs to be bought for the house!
+ 
+ - **Sync with other people in the household**
+   - Over local WiFi / LAN, with no server and no third parties.
+-  - From anywhere, through our server, for homes with the paid plan. The server
+-    exists but the app doesn't use it yet (see [Server](#16-server-in-progress)).
++  - From anywhere, through our server, for homes with the paid plan (see
++    [Server](#16-server-in-progress)).
+   - Consolidates the lists of everyone in the house.
+ 
+ ### Non-functional
+@@ -163,7 +163,7 @@ flowchart LR
+     Reg --> Central[("central.sqlite")]
+   end
+   SyncA <-->|"Wi-Fi, signed with the household secret"| SyncB
+-  SyncA -.->|"internet, with the phone's key (step 3a)"| Http
++  SyncA -->|"internet, with the phone's key"| Http
+ ```
+ 
+ There are three Dart projects in this repository:
+@@ -903,7 +903,8 @@ Discovery must not bypass response signature verification or household checks.
+ 
+ ## 16. Server (in progress)
+ 
+-For homes with the paid plan, so they sync from anywhere. The app doesn't use it yet.
++For homes with the paid plan, so they sync from anywhere. The app only uses it when it
++is built with `--dart-define=HELADERA_SERVER=https://…`.
+ 
+ - **It is one more phone.** It answers the same messages and merges with the same
+   code, in `packages/heladera_sync`. It has no say of its own: the newest change wins,
+@@ -950,13 +951,30 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
+ | 2b | Server: homes, invites and keys | Done |
+ | 2c | Server: syncing | Done |
+ | 3a | Small syncs, in parts, that survive dropped connections | Done |
+-| | The app syncs with the server | Next |
+-| 3b | Connecting the home from its screen | |
++| | The app syncs with the server | Done |
++| 3b | Connecting the home from its screen | Next |
+ | 4 | The server tells open phones that something changed | |
+ | 5 | Online, for our home | |
+ | 6 | Accounts, and removing a phone | |
+ | 7 | Payments | |
+ 
++### In the app
++
++`ServerSync` decides when to sync and what to do when it doesn't work.
++
++- **When:** on opening the app or coming back to it, 0.7 seconds after a change, and
++  every minute while it is open. After a failure, in 5 seconds, then 10, up to a minute.
++  In the background it rests.
++- **What the phone saves** is in `local_state`: its key, the household it got into, and
++  the invite code while it hasn't been used. Changing household deletes them. The key is
++  saved before asking, so losing the answer doesn't lock the phone out.
++- **When the server says no:** a wrong clock or a full home is shown and tried again
++  later. A version that is too old isn't tried again. A phone that was removed
++  disconnects and keeps its list.
++- **Changing household in the middle of a sync** stops it: reading what to send and saving
++  what arrives both check that the household is still the same.
++- Sync over Wi-Fi stays on too, and both can run at once.
++
+ ### When a sync gets interrupted
+ 
+ - **Changing household forgets how far each sync got.** The lists it was about are gone
+diff --git a/lib/app/app.dart b/lib/app/app.dart
+index b165666..4bcf5ab 100644
+--- a/lib/app/app.dart
++++ b/lib/app/app.dart
+@@ -68,6 +68,9 @@ class _HeladeraAppState extends ConsumerState<HeladeraApp>
+         data: (current) {
+           if (current == null && !ref.exists(autoSyncProvider)) return;
+           unawaited(ref.read(autoSyncProvider).setHousehold(current?.id));
++          if (ref.read(serverSyncProvider) case final server?) {
++            unawaited(server.refresh());
++          }
+         },
+         loading: () {},
+         error: (_, __) {},
+diff --git a/lib/features/household/data/repositories/sqlite_household_repository.dart b/lib/features/household/data/repositories/sqlite_household_repository.dart
+index 10f74b5..87639ee 100644
+--- a/lib/features/household/data/repositories/sqlite_household_repository.dart
++++ b/lib/features/household/data/repositories/sqlite_household_repository.dart
+@@ -75,6 +75,8 @@ class SqliteHouseholdRepository implements HouseholdRepository {
+       // How far each sync got was about lists that are no longer here. Coming
+       // back to this household has to start from zero.
+       await transaction.delete('peer');
++      // The server knows this phone as part of the other household.
++      await transaction.delete('local_state', where: "key LIKE 'server_%'");
+       await transaction.delete('member');
+       await transaction.delete('household');
+       await transaction.insert(
+diff --git a/lib/features/sync/data/server_sync.dart b/lib/features/sync/data/server_sync.dart
+new file mode 100644
+index 0000000..2c9fafb
+--- /dev/null
++++ b/lib/features/sync/data/server_sync.dart
+@@ -0,0 +1,371 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++import 'dart:math';
++
++import 'package:flutter/widgets.dart';
++import 'package:heladera_sync/heladera_sync.dart';
++
++import '../../../core/database/app_database.dart';
++
++enum ServerPhase {
++  /// This household doesn't use the server, or this phone isn't in yet.
++  disconnected,
++  syncing,
++  synced,
++
++  /// It didn't work, and it will try again by itself.
++  retrying,
++
++  /// It won't work until someone does something. [ServerState.reason] says what.
++  refused,
++}
++
++class ServerState {
++  const ServerState(this.phase, {this.reason, this.lastSyncedAt});
++
++  final ServerPhase phase;
++
++  /// The word the server used to say no, like `clock`.
++  final String? reason;
++  final DateTime? lastSyncedAt;
++}
++
++/// How long to wait for each thing.
++class ServerSyncTimes {
++  const ServerSyncTimes({
++    this.afterChange = const Duration(milliseconds: 700),
++    this.whileOpen = const Duration(minutes: 1),
++    this.firstRetry = const Duration(seconds: 5),
++    this.longestRetry = const Duration(minutes: 1),
++  });
++
++  /// Several changes in a row go together.
++  final Duration afterChange;
++
++  /// What the others do is only known by asking.
++  final Duration whileOpen;
++  final Duration firstRetry;
++  final Duration longestRetry;
++}
++
++/// Keeps the household the same as on the server while the app is open.
++///
++/// It only decides when to sync and what to do when it doesn't work. What is
++/// sent and how it is merged is the same as between phones.
++class ServerSync with WidgetsBindingObserver {
++  ServerSync(
++    this._database, {
++    required DrawingStore drawings,
++    required ServerSend send,
++    ServerSyncTimes times = const ServerSyncTimes(),
++  })  : _send = send,
++        _times = times,
++        _client = SyncClient(
++          SyncStore(_database, imageStorage: drawings),
++          drawings,
++        ) {
++    WidgetsBinding.instance.addObserver(this);
++    _localChanges = _database.localChanges.listen((_) {
++      if (!_isConnected) return;
++      _changed?.cancel();
++      _changed = Timer(_times.afterChange, () => unawaited(sync()));
++    });
++  }
++
++  // In `local_state`. Changing household deletes all that start with `server_`.
++  static const _keyName = 'server_key';
++  static const _homeName = 'server_home';
++  static const _inviteName = 'server_invite';
++
++  final AppDatabase _database;
++  final ServerSend _send;
++  final ServerSyncTimes _times;
++  final SyncClient _client;
++  final _states = StreamController<ServerState>.broadcast();
++  late final StreamSubscription<void> _localChanges;
++
++  ServerState _state = const ServerState(ServerPhase.disconnected);
++  DateTime? _lastSyncedAt;
++  bool _isConnected = false;
++  bool _inForeground = true;
++  bool _disposed = false;
++
++  /// Changes with the household, to leave what was halfway.
++  int _generation = 0;
++  Future<void>? _running;
++  bool _again = false;
++  Timer? _changed;
++  Timer? _next;
++  late Duration _retry = _times.firstRetry;
++
++  ServerState get state => _state;
++  Stream<ServerState> get states => _states.stream;
++
++  /// The address to use, or null when the app was built without one.
++  ///
++  /// Only a computer on the same network, to develop, can do without `https`.
++  static Uri? parseAddress(String text) {
++    if (text.isEmpty) return null;
++    final address = Uri.tryParse(text);
++    if (address == null ||
++        address.host.isEmpty ||
++        (address.scheme != 'https' &&
++            !(address.scheme == 'http' && _isNearby(address.host)))) {
++      throw ArgumentError.value(text, 'HELADERA_SERVER', 'Needs https');
++    }
++    return address;
++  }
++
++  static bool _isNearby(String host) {
++    if (host == 'localhost') return true;
++    final address = InternetAddress.tryParse(host);
++    if (address == null || address.type != InternetAddressType.IPv4) {
++      return false;
++    }
++    final [a, b, _, _] = address.rawAddress;
++    return a == 127 ||
++        a == 10 ||
++        (a == 172 && b >= 16 && b <= 31) ||
++        (a == 192 && b == 168);
++  }
++
++  /// Call it when the household is known, whenever it changes, and after
++  /// joining one with a code for the server.
++  Future<void> refresh() {
++    _generation++;
++    _retry = _times.firstRetry;
++    _state = const ServerState(ServerPhase.disconnected);
++    return sync();
++  }
++
++  /// Syncs now. If it was already syncing, it does it once more after that, as
++  /// there may be something new.
++  Future<void> sync() {
++    if (_disposed) return Future.value();
++    if (_running case final running?) {
++      _again = true;
++      return running;
++    }
++    return _running = _syncUntilDone().whenComplete(() => _running = null);
++  }
++
++  Future<void> _syncUntilDone() async {
++    _changed?.cancel();
++    _next?.cancel();
++    do {
++      _again = false;
++      await _syncOnce(_generation);
++    } while (_again && !_disposed);
++    _scheduleNext();
++  }
++
++  Future<void> _syncOnce(int generation) async {
++    bool isCurrent() => generation == _generation && !_disposed;
++    try {
++      final account = await _account();
++      if (!isCurrent()) return;
++      _isConnected = account != null;
++      if (account == null) {
++        // If it was already so, it may be saying why.
++        if (_state.phase != ServerPhase.disconnected) {
++          _publish(ServerPhase.disconnected);
++        }
++        return;
++      }
++      _publish(ServerPhase.syncing);
++      final server = ServerSyncPeer(send: _send, key: account.key);
++      if (account.invite case final code?) {
++        await server.acceptInvite(code: code, memberId: account.memberId);
++        await _saveConnected(account);
++      }
++      await _client.syncWith(
++        server,
++        householdId: account.homeId,
++        isCurrent: isCurrent,
++      );
++      if (!isCurrent()) return;
++      _retry = _times.firstRetry;
++      _lastSyncedAt = DateTime.now();
++      _publish(ServerPhase.synced);
++    } on ServerRefusal catch (refusal) {
++      if (isCurrent()) await _onRefusal(refusal);
++    } catch (error, stackTrace) {
++      // No connection, or something changed halfway. Anything else is a mistake
++      // of ours, but trying later doesn't hurt either.
++      if (error is! IOException &&
++          error is! TimeoutException &&
++          error is! SyncInterruptedException) {
++        stderr.writeln('Server sync failed: $error\n$stackTrace');
++      }
++      if (isCurrent()) _publish(ServerPhase.retrying);
++    }
++  }
++
++  Future<void> _onRefusal(ServerRefusal refusal) async {
++    switch (refusal.reason) {
++      case 'key' || 'invite_unknown' || 'invite_used' || 'invite_expired':
++        // This phone isn't in. What it has stays here.
++        await _forget();
++        _isConnected = false;
++        _publish(ServerPhase.disconnected, refusal.reason);
++      case _ when refusal.isTemporary:
++        _publish(ServerPhase.retrying, refusal.reason);
++      default:
++        _publish(ServerPhase.refused, refusal.reason);
++    }
++  }
++
++  void _scheduleNext() {
++    _next?.cancel();
++    if (_disposed || !_inForeground || !_isConnected) return;
++    switch (_state.phase) {
++      case ServerPhase.synced:
++        _next = Timer(_times.whileOpen, () => unawaited(sync()));
++      case ServerPhase.refused when _state.reason == 'protocol':
++        // Only updating the app helps.
++        break;
++      default:
++        _next = Timer(_retry, () => unawaited(sync()));
++        final doubled = _retry * 2;
++        _retry = doubled > _times.longestRetry ? _times.longestRetry : doubled;
++    }
++  }
++
++  // Getting in
++
++  /// Takes the current household to the server.
++  Future<void> createHome(String setupCode) async {
++    final account = await _newAccount();
++    await ServerSyncPeer(send: _send, key: account.key).createHome(
++      homeId: account.homeId,
++      memberId: account.memberId,
++      setupCode: setupCode,
++    );
++    await _saveConnected(account);
++    await refresh();
++  }
++
++  /// Gets in with a [code] as soon as there is a connection.
++  Future<void> join(String code) async {
++    await _newAccount(invite: code);
++    await refresh();
++  }
++
++  /// A code for another phone, or null if this household isn't on the server.
++  Future<String?> createInvite() async {
++    final account = await _account();
++    if (account == null || account.invite != null) return null;
++    return ServerSyncPeer(send: _send, key: account.key).createInvite();
++  }
++
++  /// Null when this phone isn't in, and has no code to try.
++  Future<_Account?> _account() =>
++      _database.database.transaction((transaction) async {
++        final households = await transaction.query('household', limit: 1);
++        final saved = {
++          for (final row in await transaction.query('local_state'))
++            row['key']! as String: row['value']! as String,
++        };
++        final key = saved[_keyName];
++        final memberId = saved['member_id'];
++        if (households.isEmpty || key == null || memberId == null) return null;
++        final homeId = households.first['id']! as String;
++        final isIn = saved[_homeName] == homeId;
++        final invite = saved[_inviteName];
++        if (!isIn && invite == null) return null;
++        return _Account(homeId, memberId, key, isIn ? null : invite);
++      });
++
++  /// The key is made up here and saved before asking. If the answer gets lost,
++  /// asking again with the same one works.
++  Future<_Account> _newAccount({String? invite}) =>
++      _database.database.transaction((transaction) async {
++        final households = await transaction.query('household', limit: 1);
++        final saved = {
++          for (final row in await transaction.query('local_state'))
++            row['key']! as String: row['value']! as String,
++        };
++        if (households.isEmpty || saved['member_id'] == null) {
++          throw StateError('Primero tenés que crear un hogar');
++        }
++        final random = Random.secure();
++        final key = saved[_keyName] ??
++            base64Url.encode(List.generate(32, (_) => random.nextInt(256)));
++        final values = {_keyName: key, if (invite != null) _inviteName: invite};
++        for (final MapEntry(key: name, :value) in values.entries) {
++          await transaction
++              .delete('local_state', where: 'key = ?', whereArgs: [name]);
++          await transaction
++              .insert('local_state', {'key': name, 'value': value});
++        }
++        return _Account(
++          households.first['id']! as String,
++          saved['member_id']!,
++          key,
++          invite,
++        );
++      });
++
++  /// Only if the household didn't change while asking.
++  Future<void> _saveConnected(_Account account) =>
++      _database.database.transaction((transaction) async {
++        final rows = await transaction.query(
++          'local_state',
++          where: 'key = ? AND value = ?',
++          whereArgs: [_keyName, account.key],
++        );
++        if (rows.isEmpty) throw const SyncInterruptedException();
++        for (final name in [_homeName, _inviteName]) {
++          await transaction
++              .delete('local_state', where: 'key = ?', whereArgs: [name]);
++        }
++        await transaction
++            .insert('local_state', {'key': _homeName, 'value': account.homeId});
++      });
++
++  Future<void> _forget() => _database.database.transaction((transaction) async {
++        for (final name in const [_keyName, _homeName, _inviteName]) {
++          await transaction
++              .delete('local_state', where: 'key = ?', whereArgs: [name]);
++        }
++      });
++
++  @override
++  void didChangeAppLifecycleState(AppLifecycleState state) {
++    if (state == AppLifecycleState.paused) {
++      _inForeground = false;
++      _next?.cancel();
++    } else if (state == AppLifecycleState.resumed && !_inForeground) {
++      _inForeground = true;
++      _retry = _times.firstRetry;
++      if (_isConnected) unawaited(sync());
++    }
++  }
++
++  void _publish(ServerPhase phase, [String? reason]) {
++    _state = ServerState(phase, reason: reason, lastSyncedAt: _lastSyncedAt);
++    if (!_states.isClosed) _states.add(_state);
++  }
++
++  Future<void> dispose() async {
++    _disposed = true;
++    WidgetsBinding.instance.removeObserver(this);
++    _changed?.cancel();
++    _next?.cancel();
++    await _localChanges.cancel();
++    await _states.close();
++  }
++}
++
++/// Who this phone is for the server.
++class _Account {
++  const _Account(this.homeId, this.memberId, this.key, this.invite);
++
++  final String homeId;
++  final String memberId;
++  final String key;
++
++  /// The code to get in with, while it isn't.
++  final String? invite;
++}
+diff --git a/lib/features/sync/presentation/providers/sync_providers.dart b/lib/features/sync/presentation/providers/sync_providers.dart
+index 4b50a8d..b93f0dc 100644
+--- a/lib/features/sync/presentation/providers/sync_providers.dart
++++ b/lib/features/sync/presentation/providers/sync_providers.dart
+@@ -1,11 +1,14 @@
+ import 'dart:async';
++import 'dart:io';
+ 
+ import 'package:flutter/foundation.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:heladera_sync/heladera_sync.dart';
+ 
+ import '../../../../core/database/app_database.dart';
+ import '../../../groceries/presentation/providers/grocery_providers.dart';
+ import '../../data/auto_sync.dart';
++import '../../data/server_sync.dart';
+ import '../../data/sync_service.dart';
+ 
+ final syncServiceProvider = Provider<SyncService>((ref) {
+@@ -44,3 +47,39 @@ final syncStateProvider = StreamProvider<SyncState>((ref) {
+     controller.onCancel = subscription.cancel;
+   });
+ });
++
++/// Where the server is. Null unless the app was built with
++/// `--dart-define=HELADERA_SERVER=https://…`, and then nothing about it shows.
++final serverAddressProvider = Provider<Uri?>(
++  (ref) => ServerSync.parseAddress(
++    const String.fromEnvironment('HELADERA_SERVER'),
++  ),
++);
++
++final serverSyncProvider = Provider<ServerSync?>((ref) {
++  final address = ref.watch(serverAddressProvider);
++  if (address == null) return null;
++  final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
++  final sync = ServerSync(
++    ref.watch(appDatabaseProvider),
++    drawings: ref.watch(drawingImageStorageProvider),
++    send: ServerSyncPeer.over(client, address),
++  );
++  ref.onDispose(() {
++    client.close(force: true);
++    unawaited(sync.dispose());
++  });
++  return sync;
++});
++
++final serverStateProvider = StreamProvider<ServerState>((ref) {
++  final sync = ref.watch(serverSyncProvider);
++  if (sync == null) {
++    return Stream.value(const ServerState(ServerPhase.disconnected));
++  }
++  return Stream.multi((controller) {
++    controller.add(sync.state);
++    final subscription = sync.states.listen(controller.add);
++    controller.onCancel = subscription.cancel;
++  });
++});
+diff --git a/packages/heladera_sync/lib/src/server_sync_peer.dart b/packages/heladera_sync/lib/src/server_sync_peer.dart
+index 1d4b0fb..05b0809 100644
+--- a/packages/heladera_sync/lib/src/server_sync_peer.dart
++++ b/packages/heladera_sync/lib/src/server_sync_peer.dart
+@@ -35,6 +35,41 @@ class ServerSyncPeer implements SyncPeer {
+     return id;
+   }
+ 
++  /// Takes a household to the server. [setupCode] is the one of whoever runs it.
++  ///
++  /// This and [acceptInvite] can be asked again with the same key when the answer
++  /// gets lost.
++  Future<void> createHome({
++    required String homeId,
++    required String memberId,
++    required String setupCode,
++  }) =>
++      _ask(
++        'POST',
++        '/homes',
++        {'home_id': homeId, 'member_id': memberId, 'key': _key},
++        {'x-setup-code': setupCode},
++      );
++
++  /// A code that lets one more phone in.
++  Future<String> createInvite() async {
++    final code = (await _ask('POST', '/invites'))['code'];
++    if (code is! String || code.isEmpty) {
++      throw const FormatException('La respuesta del servidor no es válida');
++    }
++    return code;
++  }
++
++  Future<void> acceptInvite({
++    required String code,
++    required String memberId,
++  }) =>
++      _ask(
++        'POST',
++        '/invites/accept',
++        {'code': code, 'member_id': memberId, 'key': _key},
++      );
++
+   @override
+   Future<Map<String, Object?>> negotiate(Map<String, Object?> request) =>
+       _ask('POST', '/sync/manifest', request);
+@@ -55,6 +90,7 @@ class ServerSyncPeer implements SyncPeer {
+     String method,
+     String path, [
+     Map<String, Object?>? data,
++    Map<String, String> headers = const {},
+   ]) async {
+     final answer = jsonDecode(
+       utf8.decode(
+@@ -62,6 +98,7 @@ class ServerSyncPeer implements SyncPeer {
+           method,
+           path,
+           data == null ? const [] : utf8.encode(jsonEncode(data)),
++          headers,
+         ),
+       ),
+     );
+@@ -74,8 +111,9 @@ class ServerSyncPeer implements SyncPeer {
+   Future<Uint8List> _request(
+     String method,
+     String path,
+-    List<int> body,
+-  ) async {
++    List<int> body, [
++    Map<String, String> headers = const {},
++  ]) async {
+     final answer = await _send(
+       method,
+       path,
+@@ -83,6 +121,7 @@ class ServerSyncPeer implements SyncPeer {
+         HttpHeaders.authorizationHeader: 'Bearer $_key',
+         'x-protocol': '$syncProtocolVersion',
+         'x-time': '${DateTime.now().millisecondsSinceEpoch}',
++        ...headers,
+       },
+       body: body,
+     );
+diff --git a/packages/heladera_sync/lib/src/sync_client.dart b/packages/heladera_sync/lib/src/sync_client.dart
+index 694f1d6..2e0cf35 100644
+--- a/packages/heladera_sync/lib/src/sync_client.dart
++++ b/packages/heladera_sync/lib/src/sync_client.dart
+@@ -44,16 +44,20 @@ class SyncClient {
+   final SyncStore _store;
+   final DrawingStore _images;
+ 
++  /// Syncs [householdId], or the household of this device.
++  ///
+   /// Stops without saving anything else when [isCurrent] stops being true.
+   Future<void> syncWith(
+     SyncPeer peer, {
+     String address = '',
++    String? householdId,
+     required bool Function() isCurrent,
+   }) async {
++    final household = householdId ?? await _store.householdId;
+     final peerId = await peer.identify();
+     var more = true;
+     while (more && isCurrent()) {
+-      more = await _syncPart(peer, peerId, address, isCurrent);
++      more = await _syncPart(peer, peerId, address, household, isCurrent);
+     }
+   }
+ 
+@@ -62,12 +66,14 @@ class SyncClient {
+     SyncPeer peer,
+     String peerId,
+     String address,
++    String? householdId,
+     bool Function() isCurrent,
+   ) async {
+     final request = await _store.requestFor(
+       address,
+       peerId: peerId,
+       maxRows: partRows,
++      householdId: householdId,
+     );
+     final available = await _store.availableImageHashes();
+     final outgoing = SyncImageNegotiation.withoutMissingImages(
+@@ -136,6 +142,7 @@ class SyncClient {
+       peerAddress: address,
+       response: response,
+       sentThrough: request['cursor']! as int,
++      householdId: householdId,
+     );
+     return request['more'] == true || manifest['more'] == true;
+   }
+diff --git a/packages/heladera_sync/lib/src/sync_store.dart b/packages/heladera_sync/lib/src/sync_store.dart
+index 1514c65..d72f410 100644
+--- a/packages/heladera_sync/lib/src/sync_store.dart
++++ b/packages/heladera_sync/lib/src/sync_store.dart
+@@ -2,6 +2,7 @@ import 'package:sqflite_common/sqlite_api.dart';
+ 
+ import 'drawing_store.dart';
+ import 'household_database.dart';
++import 'sync_client.dart';
+ import 'sync_merge_engine.dart';
+ 
+ /// Changes up to [cursor]. With [more], there are others after it.
+@@ -46,12 +47,16 @@ class SyncStore {
+ 
+   /// What to ask a device, with at most about [maxRows] changes for it. When
+   /// some were left for later, `more` is true.
++  ///
++  /// With [householdId], only if it is still the one of this device.
+   Future<Map<String, Object?>> requestFor(
+     String peerAddress, {
+     String? peerId,
+     int? maxRows,
++    String? householdId,
+   }) async {
+     return _appDatabase.database.transaction((transaction) async {
++      await _checkHousehold(transaction, householdId);
+       final peerRows = await transaction.query(
+         'peer',
+         where: peerId == null ? 'address = ?' : 'member_id = ?',
+@@ -147,6 +152,7 @@ class SyncStore {
+     required String peerAddress,
+     required Map<String, Object?> response,
+     required int sentThrough,
++    String? householdId,
+   }) async {
+     final cursor = _nonNegativeInt(response['cursor'], 'cursor');
+     final knownThrough =
+@@ -154,6 +160,7 @@ class SyncStore {
+     final changes = _readChangeList(response['changes']);
+     final cleanupImages = <String>{};
+     await _appDatabase.database.transaction((transaction) async {
++      await _checkHousehold(transaction, householdId);
+       final currentSequence = await _currentSequence(transaction);
+       final peerKnows =
+           await _applyChanges(transaction, changes, cleanupImages);
+@@ -569,6 +576,17 @@ class SyncStore {
+     );
+   }
+ 
++  /// Someone can change household in the middle of a sync. Nothing of the new one
++  /// may go to the old one, or the other way around.
++  Future<void> _checkHousehold(
++    Transaction transaction,
++    String? expected,
++  ) async {
++    if (expected != null && await _householdId(transaction) != expected) {
++      throw const SyncInterruptedException();
++    }
++  }
++
+   Future<String?> _householdId(Transaction transaction) async {
+     final rows = await transaction.query('household', limit: 1);
+     return rows.isEmpty ? null : rows.first['id'] as String?;
+diff --git a/pubspec.yaml b/pubspec.yaml
+index 483f059..07da392 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -30,6 +30,9 @@ dev_dependencies:
+   flutter_test:
+     sdk: flutter
+   flutter_lints: ^4.0.0
++  # Only for tests, to sync with the real one.
++  heladera_server:
++    path: server
+   sqflite_common_ffi: ^2.4.4
+ 
+ flutter:
+diff --git a/server/README.md b/server/README.md
+index 417b754..dcbc0d2 100644
+--- a/server/README.md
++++ b/server/README.md
+@@ -2,7 +2,8 @@
+ 
+ Por acá se van a sincronizar los teléfonos de cada hogar que use el plan pago. Para un
+ teléfono es uno más: usa los mismos mensajes y mezcla los cambios con las mismas
+-reglas, las de `packages/heladera_sync`. La app todavía no lo usa.
++reglas, las de `packages/heladera_sync`. La app lo usa solo si
++se construye con `--dart-define=HELADERA_SERVER=https://…`.
+ 
+ ## Probarlo
+ 
+diff --git a/server/lib/testing.dart b/server/lib/testing.dart
+new file mode 100644
+index 0000000..25e44fe
+--- /dev/null
++++ b/server/lib/testing.dart
+@@ -0,0 +1,30 @@
++/// For the tests of the server and of the app.
++library;
++
++import 'dart:typed_data';
++
++import 'package:heladera_sync/heladera_sync.dart';
++import 'package:shelf/shelf.dart';
++
++import 'heladera_server.dart';
++
++/// Sends the requests straight to a server, without a network. It is asked for
++/// the server every time, since a test may restart it.
++ServerSend sendTo(HeladeraServer Function() server) => (
++      method,
++      path, {
++      required headers,
++      required body,
++    }) async {
++      final response = await server()(
++        Request(
++          method,
++          Uri.parse('http://server$path'),
++          headers: headers,
++          body: body,
++        ),
++      );
++      final bytes = BytesBuilder(copy: false);
++      await response.read().forEach(bytes.add);
++      return (status: response.statusCode, body: bytes.takeBytes());
++    };
+diff --git a/server/test/pretend_phone.dart b/server/test/pretend_phone.dart
+index da58c16..d04508a 100644
+--- a/server/test/pretend_phone.dart
++++ b/server/test/pretend_phone.dart
+@@ -66,38 +66,16 @@ class PretendPhone {
+   Future<void> sync({SyncPeer? through}) => SyncClient(_store, drawings)
+       .syncWith(through ?? peer, isCurrent: () => true);
+ 
+-  Future<Map<String, Object?>> _ask(
+-    String path, {
+-    Map<String, Object?> data = const {},
+-    Map<String, String> headers = const {},
+-  }) async {
+-    final answer = await _send(
+-      'POST',
+-      path,
+-      headers: headers,
+-      body: utf8.encode(jsonEncode(data)),
+-    );
+-    if (answer.status != 200) {
+-      throw ServerRefusal.from(answer.status, answer.body);
+-    }
+-    return jsonDecode(utf8.decode(answer.body)) as Map<String, Object?>;
+-  }
+-
+-  Future<void> createHome(String setupCode) => _ask(
+-        '/homes',
+-        data: {'home_id': homeId, 'member_id': memberId, 'key': key},
+-        headers: {'x-setup-code': setupCode},
++  Future<void> createHome(String setupCode) => peer.createHome(
++        homeId: homeId,
++        memberId: memberId,
++        setupCode: setupCode,
+       );
+ 
+-  Future<String> invite() async => (await _ask(
+-        '/invites',
+-        headers: {'authorization': 'Bearer $key'},
+-      ))['code']! as String;
++  Future<String> invite() => peer.createInvite();
+ 
+-  Future<void> accept(String code) => _ask(
+-        '/invites/accept',
+-        data: {'code': code, 'member_id': memberId, 'key': key},
+-      );
++  Future<void> accept(String code) =>
++      peer.acceptInvite(code: code, memberId: memberId);
+ 
+   /// Adds or changes a product, like someone using the app at [at].
+   Future<void> save(
+diff --git a/server/test/sync_test.dart b/server/test/sync_test.dart
+index 71fde93..32fa4c4 100644
+--- a/server/test/sync_test.dart
++++ b/server/test/sync_test.dart
+@@ -5,8 +5,8 @@ import 'dart:typed_data';
+ 
+ import 'package:crypto/crypto.dart';
+ import 'package:heladera_server/heladera_server.dart';
++import 'package:heladera_server/testing.dart';
+ import 'package:heladera_sync/heladera_sync.dart';
+-import 'package:shelf/shelf.dart';
+ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+ import 'package:test/test.dart';
+ 
+@@ -121,23 +121,7 @@ void main() {
+         now: now,
+       );
+ 
+-  Future<({int status, Uint8List body})> send(
+-    String method,
+-    String path, {
+-    required Map<String, String> headers,
+-    required List<int> body,
+-  }) async {
+-    final response = await server(
+-      Request(
+-        method,
+-        Uri.parse('http://server$path'),
+-        headers: headers,
+-        body: body,
+-      ),
+-    );
+-    final bytes = await response.read().expand((chunk) => chunk).toList();
+-    return (status: response.statusCode, body: Uint8List.fromList(bytes));
+-  }
++  final send = sendTo(() => server);
+ 
+   Future<PretendPhone> phone(int home, int member, String name) async {
+     final phone = await PretendPhone.inHome(
+diff --git a/test/server_sync_test.dart b/test/server_sync_test.dart
+new file mode 100644
+index 0000000..a98b572
+--- /dev/null
++++ b/test/server_sync_test.dart
+@@ -0,0 +1,512 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++import 'dart:typed_data';
++
++import 'package:flutter/widgets.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:heladera_server/heladera_server.dart';
++import 'package:heladera_server/testing.dart';
++import 'package:heladera_sync/heladera_sync.dart';
++import 'package:no_se_que_hay_en_la_heladera/core/database/app_database.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/drawing_image_storage.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/repositories/sqlite_grocery_repository.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/data/repositories/sqlite_household_repository.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/lists/data/sqlite_list_repository.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shopping_list.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++
++const _setupCode = 'a-long-setup-code';
++
++/// Long enough for nothing to happen by itself unless a test asks for it.
++const _never = Duration(hours: 1);
++
++/// The app of one person, down to what it would send.
++class _Phone {
++  _Phone(this.database, Directory directory, this._server)
++      : drawings =
++            DrawingImageStorage(documentsDirectory: () async => directory);
++
++  final AppDatabase database;
++  final DrawingImageStorage drawings;
++  final ServerSend _server;
++  late final households = SqliteHouseholdRepository(database);
++  late final lists = SqliteListRepository(database, imageStorage: drawings);
++  late final groceries =
++      SqliteGroceryRepository(database, imageStorage: drawings);
++
++  /// Without a connection when false.
++  bool online = true;
++
++  /// Answers instead of the server.
++  ({int status, String reason})? refusal;
++  Future<void> Function(String path)? beforeAsking;
++  final List<String> asked = [];
++  final List<int> traffic = [];
++
++  Future<({int status, Uint8List body})> send(
++    String method,
++    String path, {
++    required Map<String, String> headers,
++    required List<int> body,
++  }) async {
++    await beforeAsking?.call(path);
++    asked.add('$method $path');
++    if (!online) throw const SocketException('offline');
++    if (refusal case final refusal?) {
++      return (
++        status: refusal.status,
++        body: utf8.encode(jsonEncode({'error': refusal.reason})),
++      );
++    }
++    traffic
++      ..addAll(utf8.encode(path))
++      ..addAll(body);
++    return _server(method, path, headers: headers, body: body);
++  }
++
++  ServerSync? _sync;
++  ServerSync get sync => _sync ??= open();
++
++  /// Opens the app, or opens it again.
++  ServerSync open([
++    ServerSyncTimes times = const ServerSyncTimes(
++      afterChange: _never,
++      whileOpen: _never,
++      firstRetry: _never,
++      longestRetry: _never,
++    ),
++  ]) {
++    final sync =
++        ServerSync(database, drawings: drawings, send: send, times: times);
++    addTearDown(sync.dispose);
++    return _sync = sync;
++  }
++
++  Future<void> add(String name, {String? drawing, ShoppingList? to}) async {
++    final list = to?.id ?? firstListIdOf((await households.current())!.id);
++    await groceries.addProduct(
++      list,
++      name,
++      5,
++      stickerSvg: drawing == null ? null : utf8.encode('<svg>$drawing</svg>'),
++    );
++  }
++
++  Future<List<String>> get products async => [
++        for (final product in await groceries.watchHouseholdProducts().first)
++          product.name,
++      ];
++
++  Future<Map<String, Object?>> get savedAboutServer async => {
++        for (final row in await database.database
++            .query('local_state', where: "key LIKE 'server_%'"))
++          row['key']! as String: row['value'],
++      };
++}
++
++/// Waits for something that happens by itself.
++Future<void> _until(FutureOr<bool> Function() condition) async {
++  final watch = Stopwatch()..start();
++  while (!await condition()) {
++    if (watch.elapsed > const Duration(seconds: 10)) fail('It never happened');
++    await Future<void>.delayed(const Duration(milliseconds: 5));
++  }
++}
++
++void main() {
++  final binding = TestWidgetsFlutterBinding.ensureInitialized();
++  late Directory root;
++  late Registry registry;
++  late HomeStore homes;
++  late HeladeraServer server;
++  late _Phone ana;
++  late _Phone beto;
++
++  void setForeground({required bool foreground}) {
++    const away = [
++      AppLifecycleState.inactive,
++      AppLifecycleState.hidden,
++      AppLifecycleState.paused,
++    ];
++    final states = foreground
++        ? [...away.reversed.skip(1), AppLifecycleState.resumed]
++        : away;
++    states.forEach(binding.handleAppLifecycleStateChanged);
++  }
++
++  Future<_Phone> phone(String name) async {
++    final directory = await Directory('${root.path}/$name').create();
++    final database =
++        await AppDatabase.open(databasePath: '${directory.path}/db');
++    addTearDown(database.close);
++    return _Phone(database, directory, sendTo(() => server));
++  }
++
++  setUpAll(() {
++    sqfliteFfiInit();
++    databaseFactory = databaseFactoryFfi;
++  });
++  setUp(() async {
++    root = await Directory.systemTemp.createTemp('server-sync-');
++    registry =
++        await Registry.open(databaseFactoryFfi, '${root.path}/central.sqlite');
++    homes = HomeStore(Directory('${root.path}/homes'), databaseFactoryFfi);
++    server = HeladeraServer(
++      registry,
++      homes,
++      setupCode: _setupCode,
++      log: (_) {},
++    );
++    ana = await phone('ana');
++    beto = await phone('beto');
++    await ana.households.createHousehold('Casa', 'Ana');
++    await beto.households
++        .joinFromQr(await ana.households.inviteQrPayload(), 'Beto');
++  });
++  tearDown(() async {
++    await homes.close();
++    await registry.close();
++    await root.delete(recursive: true);
++  });
++
++  Future<void> connectBoth() async {
++    await ana.sync.createHome(_setupCode);
++    await beto.sync.join((await ana.sync.createInvite())!);
++    expect(ana.sync.state.phase, ServerPhase.synced);
++    expect(beto.sync.state.phase, ServerPhase.synced);
++  }
++
++  test('two apps that never meet share a list through the server', () async {
++    await ana.add('Leche', drawing: 'leche');
++    await beto.add('Pan');
++    await connectBoth();
++    await ana.sync.sync();
++    expect(await ana.products, ['Leche', 'Pan']);
++    expect(await beto.products, ['Leche', 'Pan']);
++    expect(ana.sync.state.lastSyncedAt, isNotNull);
++
++    // The next time it opens, it is still in.
++    await beto.add('Sal');
++    await beto.open().refresh();
++    await ana.sync.sync();
++    expect(await ana.products, ['Leche', 'Pan', 'Sal']);
++  });
++
++  test('a household that is not on the server asks it nothing', () async {
++    await ana.sync.refresh();
++    await ana.sync.sync();
++    expect(ana.asked, isEmpty);
++    expect(ana.sync.state.phase, ServerPhase.disconnected);
++    expect(await ana.sync.createInvite(), isNull);
++    expect(await ana.savedAboutServer, isEmpty);
++  });
++
++  test('a wrong setup code can be typed again', () async {
++    await expectLater(
++      ana.sync.createHome('wrong'),
++      throwsA(
++        isA<ServerRefusal>()
++            .having((refusal) => refusal.reason, 'reason', 'setup_code'),
++      ),
++    );
++    expect(ana.sync.state.phase, ServerPhase.disconnected);
++    expect(await ana.sync.createInvite(), isNull);
++    await ana.sync.createHome(_setupCode);
++    expect(ana.sync.state.phase, ServerPhase.synced);
++  });
++
++  test('joining without a connection works when it comes back', () async {
++    await ana.sync.createHome(_setupCode);
++    await ana.add('Leche');
++    await ana.sync.sync();
++    final code = (await ana.sync.createInvite())!;
++
++    beto.online = false;
++    await beto.sync.join(code);
++    expect(beto.sync.state.phase, ServerPhase.retrying);
++    expect(await beto.sync.createInvite(), isNull);
++    // Even closing the app in between.
++    beto.online = true;
++    await beto.open().refresh();
++    expect(beto.sync.state.phase, ServerPhase.synced);
++    expect(await beto.products, ['Leche']);
++  });
++
++  test('getting in works even if the answer gets lost', () async {
++    final real = sendTo(() => server);
++    var losses = 0;
++    Future<({int status, Uint8List body})> unreliable(
++      String method,
++      String path, {
++      required Map<String, String> headers,
++      required List<int> body,
++    }) async {
++      final answer = await real(method, path, headers: headers, body: body);
++      if (!path.startsWith('/sync') && losses++ < 1) {
++        throw const SocketException('lost');
++      }
++      return answer;
++    }
++
++    final sync = ServerSync(
++      ana.database,
++      drawings: ana.drawings,
++      send: unreliable,
++    );
++    addTearDown(sync.dispose);
++    await expectLater(
++      sync.createHome(_setupCode),
++      throwsA(isA<SocketException>()),
++    );
++    await sync.createHome(_setupCode);
++    expect(sync.state.phase, ServerPhase.synced);
++  });
++
++  test('a code that no longer works is not tried for ever', () async {
++    await ana.sync.createHome(_setupCode);
++    final code = (await ana.sync.createInvite())!;
++    await beto.sync.join(code);
++    final caro = await phone('caro');
++    await caro.households
++        .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
++    await caro.sync.join(code);
++    expect(caro.sync.state.phase, ServerPhase.disconnected);
++    expect(caro.sync.state.reason, 'invite_used');
++    expect(await caro.savedAboutServer, isEmpty);
++
++    // Another one does.
++    await caro.sync.join((await ana.sync.createInvite())!);
++    expect(caro.sync.state.phase, ServerPhase.synced);
++  });
++
++  test('what the app does when the server says no', () async {
++    await connectBoth();
++    await ana.add('Leche');
++    for (final (status, reason, phase) in [
++      (400, 'clock', ServerPhase.refused),
++      (426, 'protocol', ServerPhase.refused),
++      (403, 'too_many_products', ServerPhase.refused),
++      (403, 'no_space', ServerPhase.refused),
++      (503, 'try_again', ServerPhase.retrying),
++      (500, 'internal', ServerPhase.retrying),
++      (429, 'too_many_attempts', ServerPhase.retrying),
++    ]) {
++      ana.refusal = (status: status, reason: reason);
++      await ana.sync.sync();
++      expect(ana.sync.state.phase, phase, reason: reason);
++      expect(ana.sync.state.reason, reason);
++      // And it goes on when the server stops saying so.
++      ana.refusal = null;
++      await ana.sync.sync();
++      expect(ana.sync.state.phase, ServerPhase.synced, reason: reason);
++    }
++    ana.online = false;
++    await ana.sync.sync();
++    expect(ana.sync.state.phase, ServerPhase.retrying);
++    expect(ana.sync.state.lastSyncedAt, isNotNull);
++  });
++
++  test('a phone that was removed keeps its list and can come back', () async {
++    await connectBoth();
++    await ana.add('Leche');
++    await ana.sync.sync();
++    await beto.sync.sync();
++    await registry.removePhone(
++      ConnectedPhone(
++        homeId: (await beto.households.current())!.id,
++        memberId: (await beto.database.readLocalState('member_id'))!,
++      ),
++    );
++
++    await beto.sync.sync();
++    expect(beto.sync.state.phase, ServerPhase.disconnected);
++    expect(beto.sync.state.reason, 'key');
++    expect(await beto.products, ['Leche']);
++    final before = beto.asked.length;
++    await beto.sync.sync();
++    expect(beto.asked, hasLength(before));
++    expect(beto.sync.state.reason, 'key');
++
++    await beto.add('Pan');
++    await beto.sync.join((await ana.sync.createInvite())!);
++    expect(beto.sync.state.phase, ServerPhase.synced);
++    await ana.sync.sync();
++    expect(await ana.products, ['Leche', 'Pan']);
++  });
++
++  test('syncs by itself: changes, a while later, and on coming back', () async {
++    await connectBoth();
++    const soon = Duration(milliseconds: 30);
++
++    // A change goes by itself, and several go together.
++    ana.open(
++      const ServerSyncTimes(
++        afterChange: soon,
++        whileOpen: _never,
++        firstRetry: _never,
++      ),
++    );
++    await ana.sync.refresh();
++    ana.asked.clear();
++    await ana.add('Leche');
++    await ana.add('Pan');
++    await _until(() => ana.asked.contains('POST /sync'));
++    await _until(() => ana.sync.state.phase == ServerPhase.synced);
++    expect(ana.asked.where((path) => path == 'POST /sync'), hasLength(1));
++
++    // What the others do is found out by asking once in a while.
++    beto.open(const ServerSyncTimes(afterChange: _never, whileOpen: soon));
++    await beto.sync.refresh();
++    expect(await beto.products, ['Leche', 'Pan']);
++    await ana.add('Sal');
++    await _until(() async => (await beto.products).contains('Sal'));
++
++    // In the background it rests.
++    setForeground(foreground: false);
++    await _until(() => beto.sync.state.phase == ServerPhase.synced);
++    final resting = beto.asked.length;
++    await Future<void>.delayed(soon * 5);
++    expect(beto.asked, hasLength(resting));
++    setForeground(foreground: true);
++    await _until(() => beto.asked.length > resting);
++  });
++
++  test('tries again by itself, waiting longer each time', () async {
++    await connectBoth();
++    beto.online = false;
++    beto.open(
++      const ServerSyncTimes(
++        afterChange: _never,
++        whileOpen: _never,
++        firstRetry: Duration(milliseconds: 40),
++        longestRetry: Duration(milliseconds: 160),
++      ),
++    );
++    final times = <DateTime>[];
++    beto.beforeAsking = (_) async => times.add(DateTime.now());
++    await beto.sync.refresh();
++    await _until(() => times.length >= 5);
++    final waits = [
++      for (var i = 1; i < 5; i++) times[i].difference(times[i - 1]),
++    ];
++    for (final (i, least) in [40, 80, 160, 160].indexed) {
++      expect(waits[i].inMilliseconds, greaterThanOrEqualTo(least - 2));
++    }
++    beto.online = true;
++    await _until(() => beto.sync.state.phase == ServerPhase.synced);
++  });
++
++  test('when only updating helps, it does not insist', () async {
++    await connectBoth();
++    beto
++      ..refusal = (status: 426, reason: 'protocol')
++      ..open(
++        const ServerSyncTimes(
++          afterChange: _never,
++          whileOpen: Duration(milliseconds: 10),
++          firstRetry: Duration(milliseconds: 10),
++          longestRetry: Duration(milliseconds: 10),
++        ),
++      );
++    await beto.sync.refresh();
++    final asked = beto.asked.length;
++    await Future<void>.delayed(const Duration(milliseconds: 100));
++    expect(beto.asked, hasLength(asked));
++  });
++
++  test('asking while it syncs syncs once more, not twice', () async {
++    await connectBoth();
++    var late = false;
++    ana
++      ..asked.clear()
++      ..beforeAsking = (path) async {
++        if (path != '/sync/manifest' || late) return;
++        late = true;
++        await ana.add('Leche');
++        unawaited(ana.sync.sync());
++        unawaited(ana.sync.sync());
++      };
++    await ana.sync.sync();
++    expect(ana.asked.where((path) => path == 'POST /sync'), hasLength(2));
++    await beto.sync.sync();
++    expect(await beto.products, ['Leche']);
++  });
++
++  for (final path in ['/sync', '/sync/manifest']) {
++    test('changing household in the middle mixes nothing ($path)', () async {
++      await connectBoth();
++      await ana.add('Leche');
++      await ana.sync.sync();
++      final old = ana.traffic.length;
++
++      var changed = false;
++      ana.beforeAsking = (asked) async {
++        if (asked != path || changed) return;
++        changed = true;
++        await ana.households.createHousehold('Otra', 'Ana');
++        await ana.add('Secreto');
++      };
++      await ana.add('Pan');
++      await ana.sync.sync();
++      expect(ana.sync.state.phase, ServerPhase.retrying);
++      expect(
++        latin1.decode(ana.traffic.sublist(old)),
++        isNot(contains('Secreto')),
++      );
++      expect(await ana.products, ['Secreto']);
++      // Nothing is remembered of the old one.
++      expect(await ana.savedAboutServer, isEmpty);
++      expect(await ana.database.database.query('peer'), isEmpty);
++      await ana.sync.refresh();
++      expect(ana.sync.state.phase, ServerPhase.disconnected);
++    });
++  }
++
++  test('nothing of a private list reaches the server from the app', () async {
++    await connectBoth();
++    final gifts = await ana.lists.createList(
++      'Regalos',
++      color: ListColor.mint,
++      shared: false,
++      restocks: false,
++    );
++    await ana.add('Bufanda', to: gifts, drawing: 'bufanda');
++    await ana.add('Leche', drawing: 'leche');
++    await ana.sync.sync();
++
++    final sent = latin1.decode(ana.traffic);
++    // The shared one did go, by the same way.
++    expect(sent, contains('Leche'));
++    expect(sent, contains('<svg>leche</svg>'));
++    for (final secret in [gifts.id, 'Regalos', 'Bufanda', 'bufanda']) {
++      expect(sent, isNot(contains(secret)));
++    }
++  });
++
++  test('only https, except for a computer nearby', () {
++    expect(ServerSync.parseAddress(''), isNull);
++    for (final address in [
++      'https://heladera.example',
++      'http://192.168.1.20:8080',
++      'http://10.0.2.2:8080',
++      'http://localhost:8080',
++    ]) {
++      expect(ServerSync.parseAddress(address), Uri.parse(address));
++    }
++    for (final address in [
++      'http://heladera.example',
++      'http://8.8.8.8',
++      'http://172.32.0.1',
++      'ftp://192.168.1.20',
++      'heladera.example',
++    ]) {
++      expect(
++        () => ServerSync.parseAddress(address),
++        throwsArgumentError,
++        reason: address,
++      );
++    }
++  });
++}
+diff --git a/test/sync_simulation_test.dart b/test/sync_simulation_test.dart
+index c093c61..5e0c358 100644
+--- a/test/sync_simulation_test.dart
++++ b/test/sync_simulation_test.dart
+@@ -15,8 +15,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+ /// People using the app at random for a while, with connections that drop.
+ ///
+ /// In the end everyone has to see the same, with nothing missing, whether they
+-/// sync with each other or only through one device that answers and never asks,
+-/// like the server.
++/// sync with each other, only through one device that answers and never asks,
++/// like the server, or both ways at once.
+ void main() {
+   setUpAll(() {
+     sqfliteFfiInit();
+@@ -24,13 +24,16 @@ void main() {
+   });
+ 
+   // To look for something rare, put a bigger number.
+-  const weeks = 6;
++  const weeks = 4;
+   for (var seed = 0; seed < weeks; seed++) {
+-    for (final server in [true, false]) {
++    for (final (way, server, wifi) in [
++      ('through a server', true, false),
++      ('between phones', false, true),
++      ('both ways', true, true),
++    ]) {
+       test(
+-        '${server ? 'through a server' : 'between phones'}, everyone ends up '
+-        'with the same, week $seed',
+-        () => _week(seed, server: server),
++        '$way, everyone ends up with the same, week $seed',
++        () => _week(seed, server: server, wifi: wifi),
+         // A slow computer is not a failure.
+         timeout: const Timeout(Duration(minutes: 3)),
+       );
+@@ -38,7 +41,11 @@ void main() {
+   }
+ }
+ 
+-Future<void> _week(int seed, {required bool server}) async {
++Future<void> _week(
++  int seed, {
++  required bool server,
++  required bool wifi,
++}) async {
+   final random = Random(seed);
+   final root = await Directory.systemTemp.createTemp('simulation-');
+   addTearDown(() => root.delete(recursive: true));
+@@ -56,13 +63,12 @@ Future<void> _week(int seed, {required bool server}) async {
+   final deleted = <String>{};
+   final away = <_Phone>{};
+   Future<void> sync(_Phone person, {double drops = 0}) async {
+-    final others = server
+-        ? [hub]
+-        : [
+-            for (final other in people)
+-              if (other != person && !away.contains(other)) other,
+-          ]
+-      ..shuffle(random);
++    final others = [
++      if (server) hub,
++      if (wifi)
++        for (final other in people)
++          if (other != person && !away.contains(other)) other,
++    ]..shuffle(random);
+     for (final other in others) {
+       try {
+         // Small parts, so that most syncs take a few.
+diff --git a/test/widget_test.dart b/test/widget_test.dart
+index 17a4089..125a118 100644
+--- a/test/widget_test.dart
++++ b/test/widget_test.dart
+@@ -8,6 +8,7 @@ import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shop
+ import 'package:no_se_que_hay_en_la_heladera/features/lists/presentation/providers/list_providers.dart';
+ import 'package:no_se_que_hay_en_la_heladera/features/reminders/data/reminder_notification_scheduler.dart';
+ import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/providers/reminder_providers.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
+ import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
+ 
+ import 'fake_sync_service.dart';
+@@ -31,11 +32,9 @@ void main() {
+     await tester.pumpAndSettle();
+ 
+     expect(find.text('No se que hay en la heladerApp'), findsOneWidget);
+-    expect(find.textContaining('Creá o unite a un hogar'),
+-        findsOneWidget);
++    expect(find.textContaining('Creá o unite a un hogar'), findsOneWidget);
+     final theme = Theme.of(
+-      tester.element(
+-          find.textContaining('Creá o unite a un hogar')),
++      tester.element(find.textContaining('Creá o unite a un hogar')),
+     );
+     expect(theme.textTheme.bodyMedium?.fontWeight, FontWeight.bold);
+     expect(theme.textTheme.titleMedium?.fontWeight, FontWeight.bold);
+@@ -47,6 +46,17 @@ void main() {
+       (tester) async {
+     expect(
+       await _syncCallsWith(tester, const Household(id: 'home', name: 'Casa')),
++      unorderedEquals(['start', 'server']),
++    );
++  });
++
++  testWidgets('without an address there is no server', (tester) async {
++    expect(
++      await _syncCallsWith(
++        tester,
++        const Household(id: 'home', name: 'Casa'),
++        server: false,
++      ),
+       ['start'],
+     );
+   });
+@@ -59,8 +69,9 @@ void main() {
+ /// Opens the whole app and returns what it asked the sync to do.
+ Future<List<String>> _syncCallsWith(
+   WidgetTester tester,
+-  Household? household,
+-) async {
++  Household? household, {
++  bool server = true,
++}) async {
+   final sync = FakeSyncService();
+   await tester.pumpWidget(
+     ProviderScope(
+@@ -70,6 +81,8 @@ Future<List<String>> _syncCallsWith(
+         lastOpenListIdProvider.overrideWith((ref) async => null),
+         currentHouseholdProvider.overrideWith((ref) async => household),
+         syncServiceProvider.overrideWithValue(sync),
++        if (server)
++          serverSyncProvider.overrideWithValue(_FakeServerSync(sync.calls)),
+         reminderNotificationSchedulerProvider
+             .overrideWithValue(_FakeReminderScheduler()),
+       ],
+@@ -80,6 +93,18 @@ Future<List<String>> _syncCallsWith(
+   return sync.calls;
+ }
+ 
++class _FakeServerSync implements ServerSync {
++  _FakeServerSync(this._calls);
++
++  final List<String> _calls;
++
++  @override
++  Future<void> refresh() async => _calls.add('server');
++
++  @override
++  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
++}
++
+ class _FakeReminderScheduler implements ReminderNotificationScheduler {
+   @override
+   Future<void> start() async {}

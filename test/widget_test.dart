@@ -8,6 +8,7 @@ import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shop
 import 'package:no_se_que_hay_en_la_heladera/features/lists/presentation/providers/list_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/data/reminder_notification_scheduler.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/providers/reminder_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
 
 import 'fake_sync_service.dart';
@@ -31,11 +32,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No se que hay en la heladerApp'), findsOneWidget);
-    expect(find.textContaining('Creá o unite a un hogar'),
-        findsOneWidget);
+    expect(find.textContaining('Creá o unite a un hogar'), findsOneWidget);
     final theme = Theme.of(
-      tester.element(
-          find.textContaining('Creá o unite a un hogar')),
+      tester.element(find.textContaining('Creá o unite a un hogar')),
     );
     expect(theme.textTheme.bodyMedium?.fontWeight, FontWeight.bold);
     expect(theme.textTheme.titleMedium?.fontWeight, FontWeight.bold);
@@ -47,6 +46,17 @@ void main() {
       (tester) async {
     expect(
       await _syncCallsWith(tester, const Household(id: 'home', name: 'Casa')),
+      unorderedEquals(['start', 'server']),
+    );
+  });
+
+  testWidgets('without an address there is no server', (tester) async {
+    expect(
+      await _syncCallsWith(
+        tester,
+        const Household(id: 'home', name: 'Casa'),
+        server: false,
+      ),
       ['start'],
     );
   });
@@ -59,8 +69,9 @@ void main() {
 /// Opens the whole app and returns what it asked the sync to do.
 Future<List<String>> _syncCallsWith(
   WidgetTester tester,
-  Household? household,
-) async {
+  Household? household, {
+  bool server = true,
+}) async {
   final sync = FakeSyncService();
   await tester.pumpWidget(
     ProviderScope(
@@ -70,6 +81,8 @@ Future<List<String>> _syncCallsWith(
         lastOpenListIdProvider.overrideWith((ref) async => null),
         currentHouseholdProvider.overrideWith((ref) async => household),
         syncServiceProvider.overrideWithValue(sync),
+        if (server)
+          serverSyncProvider.overrideWithValue(_FakeServerSync(sync.calls)),
         reminderNotificationSchedulerProvider
             .overrideWithValue(_FakeReminderScheduler()),
       ],
@@ -78,6 +91,18 @@ Future<List<String>> _syncCallsWith(
   );
   await tester.pumpAndSettle();
   return sync.calls;
+}
+
+class _FakeServerSync implements ServerSync {
+  _FakeServerSync(this._calls);
+
+  final List<String> _calls;
+
+  @override
+  Future<void> refresh() async => _calls.add('server');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _FakeReminderScheduler implements ReminderNotificationScheduler {

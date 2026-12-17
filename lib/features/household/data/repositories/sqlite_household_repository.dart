@@ -75,6 +75,8 @@ class SqliteHouseholdRepository implements HouseholdRepository {
       // How far each sync got was about lists that are no longer here. Coming
       // back to this household has to start from zero.
       await transaction.delete('peer');
+      // The server knows this phone as part of the other household.
+      await transaction.delete('local_state', where: "key LIKE 'server_%'");
       await transaction.delete('member');
       await transaction.delete('household');
       await transaction.insert(

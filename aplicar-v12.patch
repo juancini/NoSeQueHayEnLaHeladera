@@ -1,0 +1,504 @@
+diff --git a/.dockerignore b/.dockerignore
+new file mode 100644
+index 0000000..8e48ec3
+--- /dev/null
++++ b/.dockerignore
+@@ -0,0 +1,9 @@
++# El servidor solo necesita esto.
++*
++!packages
++!server
++**/.dart_tool
++**/build
++server/data
++server/test
++server/example
+diff --git a/design.md b/design.md
+index 500464f..e349a8c 100644
+--- a/design.md
++++ b/design.md
+@@ -954,7 +954,7 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
+ | | The app syncs with the server | Done |
+ | 3b | Connecting the home from its screen | Done |
+ | 4 | The server tells open phones that something changed | Done |
+-| 5 | Online, for our home | Next |
++| 5 | Online, for our home | Ready to deploy, see `server/DEPLOY.md` |
+ | 6 | Accounts, and removing a phone | |
+ | 7 | Payments | |
+ 
+@@ -985,6 +985,19 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
+   what arrives both check that the household is still the same.
+ - Sync over Wi-Fi stays on too, and both can run at once.
+ 
++### Online
++
++- **A container with one disk**, on Fly.io, which adds the HTTPS. There is only one
++  machine on purpose: SQLite lives on its disk. `server/DEPLOY.md` has the steps.
++- **Building it runs `check`**, which opens a database. A server that can't work never
++  gets to replace the one that does.
++- **The proxy says who is asking**, in a header that is only trusted when
++  `HELADERA_ADDRESS_HEADER` names it. Otherwise everyone would share one address, and
++  someone guessing codes would block the rest.
++- **Backups are the daily copies of the disk.** They include the names of the copies, so
++  after restoring one, `restored` gives them new ones. Every phone has all of its
++  household, so what only the server knows is who can come in.
++
+ ### When a sync gets interrupted
+ 
+ - **Changing household forgets how far each sync got.** The lists it was about are gone
+diff --git a/server/DEPLOY.md b/server/DEPLOY.md
+new file mode 100644
+index 0000000..516ed9b
+--- /dev/null
++++ b/server/DEPLOY.md
+@@ -0,0 +1,81 @@
++# Poner el servidor en internet
++
++Con [Fly.io](https://fly.io): corre el contenedor, le da un disco y una dirección con
++`https`. Es pago; mirá los precios antes de empezar. Todo se hace desde la carpeta del
++proyecto, no desde `server/`.
++
++## La primera vez
++
++1. Creá una cuenta, instalá `flyctl` y entrá:
++
++   ```sh
++   fly auth login
++   ```
++
++2. Elegí un nombre y ponelo en `app`, en `server/fly.toml`. Es parte de la dirección:
++   `https://EL-NOMBRE.fly.dev`. Mirá también la región, `primary_region`: conviene la más
++   cercana. `fly platform regions` las muestra.
++
++3. Creá la aplicación y su disco, en la misma región:
++
++   ```sh
++   fly apps create EL-NOMBRE
++   fly volumes create heladera_data --size 1 --region gru --config server/fly.toml
++   ```
++
++4. Inventá el código que permite conectar hogares, de 16 caracteres o más, y guardalo en
++   un lugar seguro. No va en ningún archivo del proyecto.
++
++   ```sh
++   fly secrets set HELADERA_SETUP_CODE='...' --config server/fly.toml
++   ```
++
++5. Subilo. La única máquina es a propósito, porque el disco es de una sola:
++
++   ```sh
++   fly deploy . --config server/fly.toml --dockerfile server/Dockerfile --ha=false
++   ```
++
++6. Abrí `https://EL-NOMBRE.fly.dev/health`. Tiene que decir `{"ok":true}`.
++
++## La app
++
++```sh
++flutter build apk --dart-define=HELADERA_SERVER=https://EL-NOMBRE.fly.dev
++```
++
++Instalala en cada teléfono. En **Tu hogar**, el primero conecta el hogar con el código, y
++los demás entran con una invitación suya.
++
++## Después
++
++- **Una versión nueva:** el mismo `fly deploy`. Corta unos segundos y los teléfonos se
++  reconectan solos. Si el servidor nuevo no puede usar SQLite, ni se llega a construir.
++- **Ver qué pasa:** `fly logs --config server/fly.toml`. No dice nombres, productos ni
++  claves.
++
++## Copias de seguridad
++
++Fly copia el disco todos los días, y `fly.toml` pide guardar 14 días. Además, cada
++teléfono tiene todo lo de su hogar: si se pierden las listas del servidor, las vuelven a
++mandar. Lo que solo está en el servidor es quién puede entrar.
++
++Para recuperar una copia:
++
++1. Creá un disco nuevo a partir de ella y usalo en lugar del otro:
++
++   ```sh
++   fly volumes list --config server/fly.toml
++   fly volumes snapshots list ID-DEL-DISCO
++   fly volumes create heladera_data --snapshot-id ID-DE-LA-COPIA --region gru --config server/fly.toml
++   ```
++
++2. **No te saltees este paso.** Con el servidor ya usando ese disco:
++
++   ```sh
++   fly ssh console --config server/fly.toml -C "dart run bin/server.dart restored"
++   fly apps restart EL-NOMBRE
++   ```
++
++   Sin él, los teléfonos creen que el servidor sabe cosas que la copia no tiene, y no se
++   las vuelven a mandar.
+diff --git a/server/Dockerfile b/server/Dockerfile
+new file mode 100644
+index 0000000..8371705
+--- /dev/null
++++ b/server/Dockerfile
+@@ -0,0 +1,16 @@
++# Se construye desde la carpeta del proyecto, porque usa packages/ y server/:
++#   docker build -f server/Dockerfile -t heladera .
++FROM dart:stable
++
++WORKDIR /app
++COPY packages packages
++COPY server server
++
++WORKDIR /app/server
++RUN dart pub get
++# Prepara todo y prueba que SQLite ande. Si no anda, la imagen no se construye.
++RUN dart run bin/server.dart check
++
++ENV HELADERA_DATA=/data PORT=8080
++EXPOSE 8080
++CMD ["dart", "run", "bin/server.dart"]
+diff --git a/server/README.md b/server/README.md
+index 1d2906d..b793aaa 100644
+--- a/server/README.md
++++ b/server/README.md
+@@ -48,6 +48,11 @@ Se lee de variables de entorno:
+   caracteres. Sin él, nadie puede crearlos.
+ - `HELADERA_DATA`: la carpeta donde guarda todo. Si no, `data`.
+ - `PORT`: el puerto. Si no, `8080`.
++- `HELADERA_ADDRESS_HEADER`: solo detrás de un intermediario, el encabezado donde escribe
++  la dirección de quien pide.
++
++`dart run bin/server.dart check` prueba que SQLite ande, y `restored` se usa después de
++recuperar una copia del disco. Para ponerlo en internet, mirá [DEPLOY.md](DEPLOY.md).
+ 
+ ## Qué responde
+ 
+diff --git a/server/bin/server.dart b/server/bin/server.dart
+index e72bde1..dce43f1 100644
+--- a/server/bin/server.dart
++++ b/server/bin/server.dart
+@@ -9,11 +9,34 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+ /// The shortest setup code worth having.
+ const _minSetupCode = 16;
+ 
+-Future<void> main() async {
++Future<void> main(List<String> arguments) async {
++  sqfliteFfiInit();
++  final data =
++      Directory(Platform.environment['HELADERA_DATA'] ?? 'data').absolute;
++  switch (arguments) {
++    case []:
++      await _serve(data);
++    case ['check']:
++      await _check();
++    case ['restored']:
++      final count = await HomeStore.renameCopies(_homesIn(data));
++      stdout.writeln(
++        'Listo: $count hogares. Los teléfonos van a volver a mandar todo.',
++      );
++      exit(0);
++    default:
++      stderr.writeln('Uso: server.dart [check | restored]');
++      exit(64);
++  }
++}
++
++Directory _homesIn(Directory data) => Directory(path.join(data.path, 'homes'));
++
++Future<void> _serve(Directory data) async {
+   final environment = Platform.environment;
+-  final data = Directory(environment['HELADERA_DATA'] ?? 'data');
+   final port = int.parse(environment['PORT'] ?? '8080');
+   final setupCode = environment['HELADERA_SETUP_CODE'];
++  final addressHeader = environment['HELADERA_ADDRESS_HEADER'];
+   if (setupCode != null && setupCode.length < _minSetupCode) {
+     stderr.writeln(
+       'HELADERA_SETUP_CODE tiene que tener al menos $_minSetupCode caracteres.',
+@@ -22,20 +45,23 @@ Future<void> main() async {
+   }
+ 
+   await data.create(recursive: true);
+-  sqfliteFfiInit();
+   final registry = await Registry.open(
+     databaseFactoryFfi,
+-    path.join(data.absolute.path, 'central.sqlite'),
+-  );
+-  final homes = HomeStore(
+-    Directory(path.join(data.absolute.path, 'homes')),
+-    databaseFactoryFfi,
++    path.join(data.path, 'central.sqlite'),
+   );
++  final homes = HomeStore(_homesIn(data), databaseFactoryFfi);
+   final closeIdle = Timer.periodic(
+     const Duration(minutes: 1),
+     (_) => unawaited(homes.closeIdle()),
+   );
+-  final heladera = HeladeraServer(registry, homes, setupCode: setupCode);
++  final heladera = HeladeraServer(
++    registry,
++    homes,
++    setupCode: setupCode,
++    addressOf: addressHeader == null
++        ? HeladeraServer.connectionAddress
++        : HeladeraServer.addressFrom(addressHeader),
++  );
+   final server = await shelf_io.serve(
+     heladera.call,
+     InternetAddress.anyIPv4,
+@@ -63,3 +89,18 @@ Future<void> main() async {
+   await registry.close();
+   exit(0);
+ }
++
++/// Whether this program can work where it is, above all with SQLite. Building the
++/// container runs it, so one that can't work is never put online.
++Future<void> _check() async {
++  final folder = await Directory.systemTemp.createTemp('heladera-check-');
++  final registry = await Registry.open(
++    databaseFactoryFfi,
++    path.join(folder.path, 'central.sqlite'),
++  );
++  await registry.check();
++  await registry.close();
++  await folder.delete(recursive: true);
++  stdout.writeln('Todo bien.');
++  exit(0);
++}
+diff --git a/server/fly.toml b/server/fly.toml
+new file mode 100644
+index 0000000..93c0632
+--- /dev/null
++++ b/server/fly.toml
+@@ -0,0 +1,40 @@
++# Configuración para Fly.io. Los pasos están en DEPLOY.md.
++# El nombre es único en todo Fly, así que hay que elegir otro.
++app = "heladera"
++primary_region = "gru"
++
++[env]
++  HELADERA_DATA = "/data"
++  PORT = "8080"
++  # Fly escribe acá la dirección de quien pide. Sin esto, todos parecerían el mismo, y
++  # alguien probando códigos bloquearía a los demás.
++  HELADERA_ADDRESS_HEADER = "fly-client-ip"
++
++# Los hogares viven en este disco. Es uno solo: no hay que sumar máquinas.
++[mounts]
++  source = "heladera_data"
++  destination = "/data"
++  snapshot_retention = 14
++
++[http_service]
++  internal_port = 8080
++  force_https = true
++  # Siempre prendida: los teléfonos dejan un pedido abierto.
++  auto_stop_machines = "off"
++  min_machines_running = 1
++
++  [http_service.concurrency]
++    type = "connections"
++    soft_limit = 800
++    hard_limit = 1000
++
++  [[http_service.checks]]
++    method = "GET"
++    path = "/health"
++    interval = "30s"
++    timeout = "5s"
++    grace_period = "20s"
++
++[[vm]]
++  size = "shared-cpu-1x"
++  memory = "512mb"
+diff --git a/server/lib/src/heladera_server.dart b/server/lib/src/heladera_server.dart
+index dcbe12f..77a2343 100644
+--- a/server/lib/src/heladera_server.dart
++++ b/server/lib/src/heladera_server.dart
+@@ -20,7 +20,7 @@ class HeladeraServer {
+     this._homes, {
+     News? news,
+     String? setupCode,
+-    String Function(Request request) addressOf = _connectionAddress,
++    String Function(Request request) addressOf = connectionAddress,
+     void Function(String line) log = _toStandardOutput,
+     DateTime Function() now = DateTime.now,
+   })  : _news = news ?? News(),
+@@ -78,6 +78,7 @@ class HeladeraServer {
+     }
+     switch ((request.method, path)) {
+       case ('GET', '/health'):
++        await _registry.check();
+         return _json(200, {'ok': true});
+ 
+       case ('POST', '/homes'):
+@@ -285,11 +286,18 @@ class HeladeraServer {
+         headers: {'content-type': 'application/json; charset=utf-8'},
+       );
+ 
+-  static String _connectionAddress(Request request) =>
++  /// Whoever is at the other end of the connection.
++  static String connectionAddress(Request request) =>
+       (request.context['shelf.io.connection_info'] as HttpConnectionInfo?)
+           ?.remoteAddress
+           .address ??
+       '';
+ 
++  /// For a server behind a proxy, which is at the other end of every connection:
++  /// it says who it was for in [header]. Only for a proxy that always writes it,
++  /// or anyone could say they are someone else.
++  static String Function(Request request) addressFrom(String header) =>
++      (request) => request.headers[header] ?? connectionAddress(request);
++
+   static void _toStandardOutput(String line) => stdout.writeln(line);
+ }
+diff --git a/server/lib/src/home_store.dart b/server/lib/src/home_store.dart
+index 73705f3..8fcca42 100644
+--- a/server/lib/src/home_store.dart
++++ b/server/lib/src/home_store.dart
+@@ -26,6 +26,23 @@ class HomeStore {
+   final Map<String, Future<Home>> _open = {};
+   final Map<String, Future<void>> _closing = {};
+ 
++  /// After restoring a backup that includes the names of the copies: gives all of
++  /// them a new one. No server may be using them. Returns how many there were.
++  static Future<int> renameCopies(Directory root) async {
++    var count = 0;
++    if (!await root.exists()) return count;
++    await for (final folder in root.list()) {
++      final file = File(path.join(folder.path, _copyIdName));
++      if (await file.exists()) {
++        await file.delete();
++        count++;
++      }
++    }
++    return count;
++  }
++
++  static const _copyIdName = 'copy-id';
++
+   /// Runs [action] with the home open.
+   Future<T> use<T>(String homeId, Future<T> Function(Home home) action) async {
+     final opening = _open[homeId] ??= _openHome(homeId);
+@@ -108,7 +125,7 @@ class HomeStore {
+   /// is behind, so it must not be taken for the one they knew: without this
+   /// file, which backups leave out, it gets a new name and they start over.
+   Future<String> _copyId(Directory folder, {required bool isNew}) async {
+-    final file = File(path.join(folder.path, 'copy-id'));
++    final file = File(path.join(folder.path, _copyIdName));
+     if (!isNew && await file.exists()) return file.readAsString();
+     final random = Random.secure();
+     final id =
+diff --git a/server/lib/src/registry.dart b/server/lib/src/registry.dart
+index 12de4a8..f8cb41f 100644
+--- a/server/lib/src/registry.dart
++++ b/server/lib/src/registry.dart
+@@ -75,6 +75,9 @@ class Registry {
+ 
+   Future<void> close() => _database.close();
+ 
++  /// Fails if the database can't be read, for example without its disk.
++  Future<void> check() => _database.query('home', limit: 1);
++
+   /// The phone that asks is the first one of the home. Asking again with the
+   /// same key is fine, since the first answer may have been lost.
+   Future<void> createHome({
+diff --git a/server/test/heladera_server_test.dart b/server/test/heladera_server_test.dart
+index f4707ca..fbdd668 100644
+--- a/server/test/heladera_server_test.dart
++++ b/server/test/heladera_server_test.dart
+@@ -15,6 +15,9 @@ String _key(int number) => base64UrlEncode(List.filled(32, number));
+ 
+ /// Fails like the real database, which quotes what it was given.
+ class _BrokenRegistry implements Registry {
++  @override
++  Future<void> check() async => throw StateError('no disk');
++
+   @override
+   Future<ConnectedPhone?> phoneWithKey(String key) async =>
+       throw StateError('could not look for $key');
+@@ -252,6 +255,39 @@ void main() {
+     expect((await accept(code)).status, 200);
+   });
+ 
++  test('behind a proxy, each one is who the proxy says', () async {
++    server = HeladeraServer(
++      registry,
++      homes,
++      addressOf: HeladeraServer.addressFrom('fly-client-ip'),
++      log: log.add,
++    );
++    Future<int> guess(String from) async => (await post(
++          '/invites/accept',
++          body: {
++            'code': 'guess',
++            'member_id': _uuid(2),
++            'key': _key(2),
++          },
++          headers: {'Fly-Client-IP': from},
++        ))
++            .status;
++    for (var i = 0; i < AttemptLimiter.maxFailures; i++) {
++      expect(await guess('1.1.1.1'), 404);
++    }
++    expect(await guess('1.1.1.1'), 429);
++    expect(await guess('2.2.2.2'), 404);
++  });
++
++  test('says that it is fine only if it can read its disk', () async {
++    Future<int> health(HeladeraServer server) async =>
++        (await server(Request('GET', Uri.parse('http://server/health'))))
++            .statusCode;
++    expect(await health(server), 200);
++    expect(await health(HeladeraServer(_BrokenRegistry(), homes, log: log.add)),
++        500);
++  });
++
+   test('requests that make no sense are refused', () async {
+     const headers = {'X-Setup-Code': _setupCode};
+     final good = {'home_id': _uuid(1), 'member_id': _uuid(1), 'key': _key(1)};
+diff --git a/server/test/sync_test.dart b/server/test/sync_test.dart
+index 865db26..b1ca7be 100644
+--- a/server/test/sync_test.dart
++++ b/server/test/sync_test.dart
+@@ -334,6 +334,43 @@ void main() {
+     expect((await beto.products).keys, ['Leche', 'Pan']);
+   });
+ 
++  test('a copy of the whole disk also works, after renaming the copies',
++      () async {
++    await ana.save('milk', 'Leche', at: 10);
++    await ana.sync();
++    await beto.sync();
++    await homes.close();
++    // Like the ones the hosting makes, with everything.
++    final disk = Directory('${directory.path}/disk');
++    Future<void> copy(Directory from, Directory to) async {
++      await to.create(recursive: true);
++      await for (final entity in from.list()) {
++        final target = '${to.path}/${entity.uri.pathSegments.lastWhere(
++          (segment) => segment.isNotEmpty,
++        )}';
++        if (entity is File) await entity.copy(target);
++        if (entity is Directory) await copy(entity, Directory(target));
++      }
++    }
++
++    await copy(homesFolder, disk);
++    homes = openHomes();
++    server = openServer();
++    await ana.save('bread', 'Pan', at: 20);
++    await ana.sync();
++
++    await homes.close();
++    await homesFolder.delete(recursive: true);
++    await copy(disk, homesFolder);
++    expect(await HomeStore.renameCopies(homesFolder), 1);
++    expect(await HomeStore.renameCopies(homesFolder), 0);
++    homes = openHomes();
++    server = openServer();
++    await ana.sync();
++    await beto.sync();
++    expect((await beto.products).keys, ['Leche', 'Pan']);
++  });
++
+   test('even a server that lost a home gets it back', () async {
+     await ana.save('milk', 'Leche', at: 10, drawing: _drawing('L'));
+     await ana.sync();

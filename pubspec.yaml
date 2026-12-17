@@ -30,6 +30,9 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
+  # Only for tests, to sync with the real one.
+  heladera_server:
+    path: server
   sqflite_common_ffi: ^2.4.4
 
 flutter:

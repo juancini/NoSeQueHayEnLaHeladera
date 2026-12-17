@@ -1,0 +1,331 @@
+diff --git a/design.md b/design.md
+index e349a8c..a6bfc07 100644
+--- a/design.md
++++ b/design.md
+@@ -983,7 +983,9 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
+   connection to make a code, the invite says that it is only good for the same network.
+ - **Changing household in the middle of a sync** stops it: reading what to send and saving
+   what arrives both check that the household is still the same.
+-- Sync over Wi-Fi stays on too, and both can run at once.
++- Sync over Wi-Fi stays on too, and both can run at once. Each one remembers when it
++  last worked. On the screen they are **Sincronización automágica** and **Sincronización
++  por wifi**, which say where each one works.
+ 
+ ### Online
+ 
+diff --git a/lib/features/household/presentation/pages/household_page.dart b/lib/features/household/presentation/pages/household_page.dart
+index 25d154c..57cc452 100644
+--- a/lib/features/household/presentation/pages/household_page.dart
++++ b/lib/features/household/presentation/pages/household_page.dart
+@@ -197,7 +197,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+           switch (server.state.phase) {
+             ServerPhase.synced ||
+             ServerPhase.syncing =>
+-              'Este teléfono ya se sincroniza por internet.',
++              '¡Automágico! Este teléfono ya se sincroniza solo.',
+             ServerPhase.retrying => 'Este teléfono se va a conectar solo cuando '
+                 'haya conexión con el servidor.',
+             _ => serverStateMessage(server.state),
+@@ -229,8 +229,8 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+     }
+     return (
+       payload: payload,
+-      warning: '$problem Esta invitación solo sirve para sincronizar en la '
+-          'misma red.',
++      warning: '$problem Esta invitación solo sirve para sincronizar por '
++          'wifi.',
+     );
+   }
+ 
+@@ -293,7 +293,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+         !_isPrivateAddress(address.address)) {
+       ScaffoldMessenger.of(context).showSnackBar(
+         const SnackBar(
+-            content: Text('Ingresá una dirección IPv4 de tu red local')),
++            content: Text('Ingresá una dirección IPv4 de tu red wifi')),
+       );
+       return;
+     }
+@@ -470,13 +470,12 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+           error: (_, __) => SyncState.idle,
+         );
+     return CafePanel(
+-      icon: Icons.sync,
+-      title: 'Sincronización en red local',
++      icon: Icons.wifi,
++      title: 'Sincronización por wifi',
+       children: [
+         const Text(
+-          'La lista queda guardada en este teléfono. Con ambos teléfonos en la '
+-          'misma red y la app abierta, la sincronización se realiza '
+-          'automáticamente.',
++          'Con los teléfonos en el mismo wifi y la app abierta, las listas '
++          'compartidas se ponen al día entre ellos, también sin internet.',
+         ),
+         const SizedBox(height: 12),
+         _SyncStatus(state: state),
+diff --git a/lib/features/sync/data/server_sync.dart b/lib/features/sync/data/server_sync.dart
+index 241f2ee..52e6c02 100644
+--- a/lib/features/sync/data/server_sync.dart
++++ b/lib/features/sync/data/server_sync.dart
+@@ -75,7 +75,11 @@ class ServerSync with WidgetsBindingObserver {
+         _open = open,
+         _times = times,
+         _client = SyncClient(
+-          SyncStore(_database, imageStorage: drawings),
++          SyncStore(
++            _database,
++            imageStorage: drawings,
++            lastSyncName: _lastSyncName,
++          ),
+           drawings,
+         ) {
+     WidgetsBinding.instance.addObserver(this);
+@@ -90,6 +94,7 @@ class ServerSync with WidgetsBindingObserver {
+   static const _keyName = 'server_key';
+   static const _homeName = 'server_home';
+   static const _inviteName = 'server_invite';
++  static const _lastSyncName = 'server_synced_at';
+ 
+   final AppDatabase _database;
+   final ServerSend _send;
+@@ -156,6 +161,7 @@ class ServerSync with WidgetsBindingObserver {
+     _generation++;
+     _retry = _times.firstRetry;
+     _stopListening();
++    _lastSyncedAt = null;
+     _state = const ServerState(ServerPhase.disconnected);
+     return sync();
+   }
+@@ -347,6 +353,10 @@ class ServerSync with WidgetsBindingObserver {
+           for (final row in await transaction.query('local_state'))
+             row['key']! as String: row['value']! as String,
+         };
++        final lastSync = int.tryParse(saved[_lastSyncName] ?? '');
++        if (lastSync != null) {
++          _lastSyncedAt = DateTime.fromMillisecondsSinceEpoch(lastSync);
++        }
+         final key = saved[_keyName];
+         final memberId = saved['member_id'];
+         if (households.isEmpty || key == null || memberId == null) return null;
+@@ -406,7 +416,12 @@ class ServerSync with WidgetsBindingObserver {
+       });
+ 
+   Future<void> _forget() => _database.database.transaction((transaction) async {
+-        for (final name in const [_keyName, _homeName, _inviteName]) {
++        for (final name in const [
++          _keyName,
++          _homeName,
++          _inviteName,
++          _lastSyncName,
++        ]) {
+           await transaction
+               .delete('local_state', where: 'key = ?', whereArgs: [name]);
+         }
+diff --git a/lib/features/sync/presentation/widgets/server_section.dart b/lib/features/sync/presentation/widgets/server_section.dart
+index ee77143..371cc2b 100644
+--- a/lib/features/sync/presentation/widgets/server_section.dart
++++ b/lib/features/sync/presentation/widgets/server_section.dart
+@@ -69,8 +69,8 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
+           error: (_, __) => widget.sync.state,
+         );
+     return CafePanel(
+-      icon: Icons.cloud,
+-      title: 'Sincronización por internet',
++      icon: Icons.auto_awesome,
++      title: 'Sincronización automágica',
+       children: state.phase == ServerPhase.disconnected
+           ? _buildDisconnected(context, state)
+           : _buildConnected(context, state),
+@@ -79,8 +79,8 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
+ 
+   List<Widget> _buildDisconnected(BuildContext context, ServerState state) => [
+         const Text(
+-          'Con el hogar conectado, las listas compartidas se sincronizan desde '
+-          'cualquier lugar. Las privadas no salen de este teléfono.',
++          'Conectá el hogar y las listas compartidas se ponen al día solas, '
++          'estés donde estés. Las privadas no salen de este teléfono.',
+         ),
+         const SizedBox(height: 12),
+         if (state.reason != null) ...[
+@@ -122,8 +122,8 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
+     };
+     return [
+       const Text(
+-        'El hogar está conectado. Las listas compartidas se sincronizan desde '
+-        'cualquier lugar mientras la app está abierta.',
++        'El hogar está conectado. Con la app abierta, las listas compartidas '
++        'se ponen al día solas, estés donde estés.',
+       ),
+       const SizedBox(height: 12),
+       SyncStatusBox(
+@@ -135,7 +135,7 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
+       const SizedBox(height: 12),
+       CafeButton(
+         icon: Icons.sync,
+-        label: _syncing ? 'Sincronizando…' : 'Sincronizar por internet',
++        label: _syncing ? 'Sincronizando…' : 'Sincronizar ahora',
+         color: CafeButtonColor.caramel,
+         busy: _syncing,
+         onPressed: _syncing ? null : _syncNow,
+diff --git a/packages/heladera_sync/lib/src/sync_store.dart b/packages/heladera_sync/lib/src/sync_store.dart
+index d72f410..1d93458 100644
+--- a/packages/heladera_sync/lib/src/sync_store.dart
++++ b/packages/heladera_sync/lib/src/sync_store.dart
+@@ -14,8 +14,15 @@ typedef ChangesPart = ({
+ 
+ /// Reads what another device doesn't know yet and merges what it sends.
+ class SyncStore {
+-  SyncStore(this._appDatabase, {required DrawingStore imageStorage})
+-      : _imageStorage = imageStorage;
++  SyncStore(
++    this._appDatabase, {
++    required DrawingStore imageStorage,
++    this.lastSyncName = 'last_sync_at',
++  }) : _imageStorage = imageStorage;
++
++  /// Where in `local_state` to note when it last worked. Each way of syncing has
++  /// its own.
++  final String lastSyncName;
+ 
+   final HouseholdDatabase _appDatabase;
+   final DrawingStore _imageStorage;
+@@ -199,7 +206,7 @@ class SyncStore {
+       'local_state',
+       columns: ['value'],
+       where: 'key = ?',
+-      whereArgs: ['last_sync_at'],
++      whereArgs: [lastSyncName],
+       limit: 1,
+     );
+     final previous = rows.isEmpty
+@@ -209,7 +216,7 @@ class SyncStore {
+     await transaction.insert(
+       'local_state',
+       {
+-        'key': 'last_sync_at',
++        'key': lastSyncName,
+         'value': '${now > previous ? now : previous}',
+       },
+       conflictAlgorithm: ConflictAlgorithm.replace,
+diff --git a/server/README.md b/server/README.md
+index b793aaa..b04cce2 100644
+--- a/server/README.md
++++ b/server/README.md
+@@ -37,7 +37,7 @@ Y en otra terminal, desde la carpeta del proyecto, con la IP de la computadora:
+ flutter run --dart-define=HELADERA_SERVER=http://192.168.1.20:8080
+ ```
+ 
+-En **Tu hogar** aparece **Sincronización por internet**. El primer teléfono conecta el
++En **Tu hogar** aparece **Sincronización automágica**. El primer teléfono conecta el
+ hogar con el código, y los demás entran con una invitación suya.
+ 
+ ## Configuración
+diff --git a/test/household_server_test.dart b/test/household_server_test.dart
+index fef73f5..954deb1 100644
+--- a/test/household_server_test.dart
++++ b/test/household_server_test.dart
+@@ -16,6 +16,7 @@ import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/pro
+ import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
+ import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_service.dart';
+ import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/widgets/server_section.dart';
+ 
+ const _code = 'AbCdEfGhIjKlMnOpQrStUvWx';
+ final _invite = HouseholdInvite(
+@@ -150,10 +151,10 @@ void main() {
+ 
+   testWidgets('without a server, nothing about it shows', (tester) async {
+     await open(tester, withServer: false);
+-    expect(find.textContaining('internet'), findsNothing);
++    expect(find.textContaining('automágica'), findsNothing);
+     final invite = await copyInvite(tester);
+     expect((invite.householdId, invite.serverCode), ('home', null));
+-    expect(find.textContaining('misma red'), findsOneWidget);
++    expect(find.text('Sincronización por wifi'), findsOneWidget);
+   });
+ 
+   testWidgets('the household is connected with the setup code', (tester) async {
+@@ -173,7 +174,14 @@ void main() {
+     expect(find.text('Lista sincronizada'), findsOneWidget);
+     expect(find.text('Conectar este hogar'), findsNothing);
+ 
+-    await tap(tester, 'Sincronizar por internet');
++    // The wifi one has the same button.
++    await tester.tap(
++      find.descendant(
++        of: find.byType(ServerSection),
++        matching: find.text('Sincronizar ahora'),
++      ),
++    );
++    await tester.pumpAndSettle();
+     expect(server.calls.last, 'sync');
+   });
+ 
+@@ -271,7 +279,7 @@ void main() {
+       tester.view.physicalSize = const Size(320, 2400);
+       await tester.pumpAndSettle();
+       expect(tester.takeException(), isNull);
+-      expect(find.text('Sincronización por internet'), findsOneWidget);
++      expect(find.text('Sincronización automágica'), findsOneWidget);
+     }
+   });
+ 
+@@ -305,13 +313,13 @@ void main() {
+     await tester.enterText(find.widgetWithText(TextField, 'Nombre'), 'Beto');
+     await tap(tester, 'Continuar');
+     expect(households.calls, ['join household', 'join server $_code']);
+-    expect(find.textContaining('ya se sincroniza'), findsOneWidget);
++    expect(find.textContaining('ya se sincroniza solo'), findsOneWidget);
+   });
+ 
+   testWidgets('someone already in the household only joins the server',
+       (tester) async {
+     for (final (after, text) in [
+-      (const ServerState(ServerPhase.synced), 'ya se sincroniza'),
++      (const ServerState(ServerPhase.synced), 'ya se sincroniza solo'),
+       (const ServerState(ServerPhase.retrying), 'cuando haya conexión'),
+       (
+         const ServerState(ServerPhase.disconnected, reason: 'invite_expired'),
+diff --git a/test/server_sync_test.dart b/test/server_sync_test.dart
+index c9a95a7..b6c49b6 100644
+--- a/test/server_sync_test.dart
++++ b/test/server_sync_test.dart
+@@ -108,7 +108,8 @@ class _Phone {
+   Future<Map<String, Object?>> get savedAboutServer async => {
+         for (final row in await database.database
+             .query('local_state', where: "key LIKE 'server_%'"))
+-          row['key']! as String: row['value'],
++          if (row['key'] != 'server_synced_at')
++            row['key']! as String: row['value'],
+       };
+ }
+ 
+@@ -206,6 +207,27 @@ void main() {
+     expect(await ana.products, ['Leche', 'Pan', 'Sal']);
+   });
+ 
++  test('remembers when it last worked, apart from the wifi sync', () async {
++    await ana.sync.createHome(_setupCode);
++    // This is what the wifi one shows, and it never worked.
++    expect(await ana.database.readLocalState('last_sync_at'), isNull);
++
++    ana.online = false;
++    await ana.open().refresh();
++    expect(ana.sync.state.phase, ServerPhase.retrying);
++    final last = ana.sync.state.lastSyncedAt!;
++    expect(
++        DateTime.now().difference(last), lessThan(const Duration(minutes: 1)));
++
++    // Another household has never synced.
++    await ana.households.createHousehold('Otra', 'Ana');
++    await ana.sync.refresh();
++    expect(await ana.savedAboutServer, isEmpty);
++    await ana.sync.join('a-code-to-use-later');
++    expect(ana.sync.state.phase, ServerPhase.retrying);
++    expect(ana.sync.state.lastSyncedAt, isNull);
++  });
++
+   test('a household that is not on the server asks it nothing', () async {
+     await ana.sync.refresh();
+     await ana.sync.sync();

@@ -2,7 +2,8 @@
 
 Por acá se van a sincronizar los teléfonos de cada hogar que use el plan pago. Para un
 teléfono es uno más: usa los mismos mensajes y mezcla los cambios con las mismas
-reglas, las de `packages/heladera_sync`. La app todavía no lo usa.
+reglas, las de `packages/heladera_sync`. La app lo usa solo si
+se construye con `--dart-define=HELADERA_SERVER=https://…`.
 
 ## Probarlo
 

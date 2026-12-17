@@ -68,6 +68,9 @@ class _HeladeraAppState extends ConsumerState<HeladeraApp>
         data: (current) {
           if (current == null && !ref.exists(autoSyncProvider)) return;
           unawaited(ref.read(autoSyncProvider).setHousehold(current?.id));
+          if (ref.read(serverSyncProvider) case final server?) {
+            unawaited(server.refresh());
+          }
         },
         loading: () {},
         error: (_, __) {},

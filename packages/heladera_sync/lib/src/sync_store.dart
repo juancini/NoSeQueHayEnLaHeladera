@@ -2,6 +2,7 @@ import 'package:sqflite_common/sqlite_api.dart';
 
 import 'drawing_store.dart';
 import 'household_database.dart';
+import 'sync_client.dart';
 import 'sync_merge_engine.dart';
 
 /// Changes up to [cursor]. With [more], there are others after it.
@@ -46,12 +47,16 @@ class SyncStore {
 
   /// What to ask a device, with at most about [maxRows] changes for it. When
   /// some were left for later, `more` is true.
+  ///
+  /// With [householdId], only if it is still the one of this device.
   Future<Map<String, Object?>> requestFor(
     String peerAddress, {
     String? peerId,
     int? maxRows,
+    String? householdId,
   }) async {
     return _appDatabase.database.transaction((transaction) async {
+      await _checkHousehold(transaction, householdId);
       final peerRows = await transaction.query(
         'peer',
         where: peerId == null ? 'address = ?' : 'member_id = ?',
@@ -147,6 +152,7 @@ class SyncStore {
     required String peerAddress,
     required Map<String, Object?> response,
     required int sentThrough,
+    String? householdId,
   }) async {
     final cursor = _nonNegativeInt(response['cursor'], 'cursor');
     final knownThrough =
@@ -154,6 +160,7 @@ class SyncStore {
     final changes = _readChangeList(response['changes']);
     final cleanupImages = <String>{};
     await _appDatabase.database.transaction((transaction) async {
+      await _checkHousehold(transaction, householdId);
       final currentSequence = await _currentSequence(transaction);
       final peerKnows =
           await _applyChanges(transaction, changes, cleanupImages);
@@ -567,6 +574,17 @@ class SyncStore {
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  /// Someone can change household in the middle of a sync. Nothing of the new one
+  /// may go to the old one, or the other way around.
+  Future<void> _checkHousehold(
+    Transaction transaction,
+    String? expected,
+  ) async {
+    if (expected != null && await _householdId(transaction) != expected) {
+      throw const SyncInterruptedException();
+    }
   }
 
   Future<String?> _householdId(Transaction transaction) async {

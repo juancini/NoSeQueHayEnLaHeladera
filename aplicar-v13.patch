@@ -1,0 +1,464 @@
+diff --git a/lib/features/household/domain/entities/household_invite.dart b/lib/features/household/domain/entities/household_invite.dart
+index 728befb..96259f8 100644
+--- a/lib/features/household/domain/entities/household_invite.dart
++++ b/lib/features/household/domain/entities/household_invite.dart
+@@ -42,6 +42,15 @@ class HouseholdInvite {
+       (uri.scheme == scheme && uri.host == 'household') ||
+       (uri.scheme == 'https' && uri.path == '/household');
+ 
++  static bool isInvite(String text) {
++    try {
++      HouseholdInvite.fromPayload(text);
++      return true;
++    } on FormatException {
++      return false;
++    }
++  }
++
+   factory HouseholdInvite.fromPayload(String payload) {
+     if (payload.trimLeft().startsWith('{')) {
+       return _fromLegacyJson(payload);
+diff --git a/lib/features/household/presentation/pages/household_page.dart b/lib/features/household/presentation/pages/household_page.dart
+index 9e35a50..25d154c 100644
+--- a/lib/features/household/presentation/pages/household_page.dart
++++ b/lib/features/household/presentation/pages/household_page.dart
+@@ -19,6 +19,7 @@ import '../../../sync/presentation/widgets/sync_status_box.dart';
+ import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
+ import '../../domain/entities/household_invite.dart';
+ import '../providers/household_providers.dart';
++import '../widgets/paste_invite_dialog.dart';
+ import '../widgets/qr_scanner_page.dart';
+ 
+ class HouseholdPage extends ConsumerStatefulWidget {
+@@ -77,10 +78,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+   }
+ 
+   Future<void> _pasteInvite(BuildContext context, WidgetRef ref) async {
+-    final payload = await showDialog<String>(
+-      context: context,
+-      builder: (_) => const _PasteInviteDialog(),
+-    );
++    final payload = await askForPastedInvite(context);
+     if (payload == null || !context.mounted) return;
+     await _reviewInvite(context, ref, payload);
+   }
+@@ -100,7 +98,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+             ),
+             ListTile(
+               leading: const Icon(Icons.content_paste),
+-              title: const Text('Pegar código de invitación'),
++              title: const Text('Pegar invitación'),
+               onTap: () => Navigator.of(context).pop(true),
+             ),
+           ],
+@@ -119,10 +117,10 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+     late final HouseholdInvite invite;
+     try {
+       invite = HouseholdInvite.fromPayload(payload);
+-    } catch (error) {
++    } on FormatException {
+       if (context.mounted) {
+         ScaffoldMessenger.of(context).showSnackBar(
+-          SnackBar(content: Text('La invitación no es válida: $error')),
++          const SnackBar(content: Text(notAnInviteMessage)),
+         );
+       }
+       return;
+@@ -444,7 +442,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+           const SizedBox(height: 8),
+           CafeButton(
+             icon: Icons.content_paste,
+-            label: 'Pegar código de invitación',
++            label: 'Pegar invitación',
+             onPressed: () => _pasteInvite(context, ref),
+           ),
+         ],
+@@ -731,48 +729,3 @@ class _NameDialogState extends State<_NameDialog> {
+         ],
+       );
+ }
+-
+-class _PasteInviteDialog extends StatefulWidget {
+-  const _PasteInviteDialog();
+-
+-  @override
+-  State<_PasteInviteDialog> createState() => _PasteInviteDialogState();
+-}
+-
+-class _PasteInviteDialogState extends State<_PasteInviteDialog> {
+-  final _controller = TextEditingController();
+-
+-  @override
+-  void dispose() {
+-    _controller.dispose();
+-    super.dispose();
+-  }
+-
+-  @override
+-  Widget build(BuildContext context) => AlertDialog(
+-        title: const Text('Pegar invitación'),
+-        content: TextField(
+-          controller: _controller,
+-          autofocus: true,
+-          minLines: 2,
+-          maxLines: 4,
+-          keyboardType: TextInputType.multiline,
+-          decoration: const InputDecoration(
+-            labelText: 'Código o enlace de invitación',
+-          ),
+-        ),
+-        actions: [
+-          TextButton(
+-            onPressed: () => Navigator.of(context).pop(),
+-            child: const Text('Cancelar'),
+-          ),
+-          FilledButton(
+-            onPressed: () {
+-              final payload = _controller.text.trim();
+-              if (payload.isNotEmpty) Navigator.of(context).pop(payload);
+-            },
+-            child: const Text('Continuar'),
+-          ),
+-        ],
+-      );
+-}
+diff --git a/lib/features/household/presentation/widgets/paste_invite_dialog.dart b/lib/features/household/presentation/widgets/paste_invite_dialog.dart
+new file mode 100644
+index 0000000..9905e4c
+--- /dev/null
++++ b/lib/features/household/presentation/widgets/paste_invite_dialog.dart
+@@ -0,0 +1,86 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../../../sync/presentation/providers/sync_providers.dart';
++import '../../domain/entities/household_invite.dart';
++
++/// What to say about something that isn't an invite, and where to get one.
++const notAnInviteMessage = 'Eso no es una invitación. En un teléfono que ya '
++    'esté en el hogar, tocá Invitar a alguien y después Copiar.';
++
++/// Asks for an invite copied on another phone. Only returns it if it is one.
++Future<String?> askForPastedInvite(BuildContext context) => showDialog<String>(
++      context: context,
++      builder: (_) => const _PasteInviteDialog(),
++    );
++
++class _PasteInviteDialog extends ConsumerStatefulWidget {
++  const _PasteInviteDialog();
++
++  @override
++  ConsumerState<_PasteInviteDialog> createState() => _PasteInviteDialogState();
++}
++
++class _PasteInviteDialogState extends ConsumerState<_PasteInviteDialog> {
++  final _controller = TextEditingController();
++  String? _problem;
++
++  @override
++  void dispose() {
++    _controller.dispose();
++    super.dispose();
++  }
++
++  /// Stays open when it isn't an invite, to try again.
++  void _continue() {
++    final text = _controller.text.trim();
++    if (text.isEmpty) return;
++    if (HouseholdInvite.isInvite(text)) {
++      Navigator.of(context).pop(text);
++      return;
++    }
++    // The setup code is the other thing someone may have at hand.
++    final hasServer = ref.read(serverSyncProvider) != null;
++    setState(
++      () => _problem = hasServer
++          ? '$notAnInviteMessage\n\nEl código de activación va en ese teléfono, '
++              'en Conectar este hogar.'
++          : notAnInviteMessage,
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) => AlertDialog(
++        title: const Text('Pegar invitación'),
++        scrollable: true,
++        content: TextField(
++          controller: _controller,
++          autofocus: true,
++          minLines: 2,
++          maxLines: 4,
++          autocorrect: false,
++          enableSuggestions: false,
++          keyboardType: TextInputType.multiline,
++          onChanged: (_) {
++            if (_problem != null) setState(() => _problem = null);
++          },
++          decoration: InputDecoration(
++            labelText: 'Invitación',
++            helperText: 'La que copiaste en el otro teléfono.',
++            helperMaxLines: 2,
++            errorText: _problem,
++            errorMaxLines: 12,
++          ),
++        ),
++        actions: [
++          TextButton(
++            onPressed: () => Navigator.of(context).pop(),
++            child: const Text('Cancelar'),
++          ),
++          FilledButton(
++            onPressed: _continue,
++            child: const Text('Continuar'),
++          ),
++        ],
++      );
++}
+diff --git a/lib/features/household/presentation/widgets/qr_scanner_page.dart b/lib/features/household/presentation/widgets/qr_scanner_page.dart
+index d9c1837..36c22f6 100644
+--- a/lib/features/household/presentation/widgets/qr_scanner_page.dart
++++ b/lib/features/household/presentation/widgets/qr_scanner_page.dart
+@@ -1,6 +1,8 @@
+ import 'package:flutter/material.dart';
+ import 'package:mobile_scanner/mobile_scanner.dart';
+ 
++import 'paste_invite_dialog.dart';
++
+ class QrScannerPage extends StatefulWidget {
+   const QrScannerPage({super.key});
+ 
+@@ -48,15 +50,12 @@ class _QrScannerPageState extends State<QrScannerPage> {
+         floatingActionButton: FloatingActionButton.extended(
+           onPressed: _pasteInvite,
+           icon: const Icon(Icons.content_paste),
+-          label: const Text('Pegar código'),
++          label: const Text('Pegar invitación'),
+         ),
+       );
+ 
+   Future<void> _pasteInvite() async {
+-    final payload = await showDialog<String>(
+-      context: context,
+-      builder: (_) => const _PasteInviteDialog(),
+-    );
++    final payload = await askForPastedInvite(context);
+     if (payload != null && mounted) {
+       Navigator.of(context).pop(payload);
+     }
+@@ -83,62 +82,18 @@ class _CameraError extends StatelessWidget {
+               const SizedBox(height: 16),
+               Text(
+                 permissionDenied
+-                    ? 'No hay permiso para usar la cámara. Podés habilitarlo en la configuración del teléfono o pegar el código.'
+-                    : 'No se pudo iniciar la cámara. Podés intentarlo de nuevo o pegar el código.',
++                    ? 'No hay permiso para usar la cámara. Podés habilitarlo en la configuración del teléfono o pegar la invitación.'
++                    : 'No se pudo iniciar la cámara. Podés intentarlo de nuevo o pegar la invitación.',
+                 textAlign: TextAlign.center,
+               ),
+               const SizedBox(height: 16),
+               FilledButton.icon(
+                 onPressed: onPaste,
+                 icon: const Icon(Icons.content_paste),
+-                label: const Text('Pegar código'),
++                label: const Text('Pegar invitación'),
+               ),
+             ],
+           ),
+         ),
+       );
+ }
+-
+-class _PasteInviteDialog extends StatefulWidget {
+-  const _PasteInviteDialog();
+-
+-  @override
+-  State<_PasteInviteDialog> createState() => _PasteInviteDialogState();
+-}
+-
+-class _PasteInviteDialogState extends State<_PasteInviteDialog> {
+-  final _controller = TextEditingController();
+-
+-  @override
+-  void dispose() {
+-    _controller.dispose();
+-    super.dispose();
+-  }
+-
+-  @override
+-  Widget build(BuildContext context) => AlertDialog(
+-        title: const Text('Pegar invitación'),
+-        content: TextField(
+-          controller: _controller,
+-          autofocus: true,
+-          minLines: 2,
+-          maxLines: 4,
+-          decoration: const InputDecoration(
+-            labelText: 'Código o enlace de invitación',
+-          ),
+-        ),
+-        actions: [
+-          TextButton(
+-            onPressed: () => Navigator.of(context).pop(),
+-            child: const Text('Cancelar'),
+-          ),
+-          FilledButton(
+-            onPressed: () {
+-              final payload = _controller.text.trim();
+-              if (payload.isNotEmpty) Navigator.of(context).pop(payload);
+-            },
+-            child: const Text('Continuar'),
+-          ),
+-        ],
+-      );
+-}
+diff --git a/lib/features/sync/presentation/widgets/server_section.dart b/lib/features/sync/presentation/widgets/server_section.dart
+index 1097725..ee77143 100644
+--- a/lib/features/sync/presentation/widgets/server_section.dart
++++ b/lib/features/sync/presentation/widgets/server_section.dart
+@@ -5,6 +5,7 @@ import 'package:heladera_sync/heladera_sync.dart';
+ import '../../../../core/theme/cafe_theme.dart';
+ import '../../../../core/widgets/cafe_button.dart';
+ import '../../../../core/widgets/cafe_panel.dart';
++import '../../../household/domain/entities/household_invite.dart';
+ import '../../data/server_sync.dart';
+ import '../providers/sync_providers.dart';
+ import '../server_messages.dart';
+@@ -152,6 +153,7 @@ class _SetupCodeDialog extends StatefulWidget {
+ 
+ class _SetupCodeDialogState extends State<_SetupCodeDialog> {
+   final _controller = TextEditingController();
++  String? _problem;
+ 
+   @override
+   void dispose() {
+@@ -159,15 +161,39 @@ class _SetupCodeDialogState extends State<_SetupCodeDialog> {
+     super.dispose();
+   }
+ 
++  void _connect() {
++    final code = _controller.text.trim();
++    if (code.isEmpty) return;
++    if (HouseholdInvite.isInvite(code)) {
++      setState(
++        () => _problem = 'Eso es una invitación. Cancelá y tocá Sumar este '
++            'teléfono.',
++      );
++      return;
++    }
++    Navigator.of(context).pop(code);
++  }
++
+   @override
+   Widget build(BuildContext context) => AlertDialog(
+         title: const Text('Conectar este hogar'),
++        scrollable: true,
+         content: TextField(
+           controller: _controller,
+           autofocus: true,
+           autocorrect: false,
+           enableSuggestions: false,
+-          decoration: const InputDecoration(labelText: 'Código de activación'),
++          onChanged: (_) {
++            if (_problem != null) setState(() => _problem = null);
++          },
++          decoration: InputDecoration(
++            labelText: 'Código de activación',
++            helperText: 'Lo tiene quien maneja el servidor. No es una '
++                'invitación.',
++            helperMaxLines: 3,
++            errorText: _problem,
++            errorMaxLines: 4,
++          ),
+         ),
+         actions: [
+           TextButton(
+@@ -175,10 +201,7 @@ class _SetupCodeDialogState extends State<_SetupCodeDialog> {
+             child: const Text('Cancelar'),
+           ),
+           FilledButton(
+-            onPressed: () {
+-              final code = _controller.text.trim();
+-              if (code.isNotEmpty) Navigator.of(context).pop(code);
+-            },
++            onPressed: _connect,
+             child: const Text('Conectar'),
+           ),
+         ],
+diff --git a/test/household_page_test.dart b/test/household_page_test.dart
+index 81253f4..79ee002 100644
+--- a/test/household_page_test.dart
++++ b/test/household_page_test.dart
+@@ -244,10 +244,10 @@ void main() {
+     );
+     await tester.pumpAndSettle();
+ 
+-    await tester.tap(find.text('Pegar código de invitación'));
++    await tester.tap(find.text('Pegar invitación'));
+     await tester.pumpAndSettle();
+     await tester.enterText(
+-      find.widgetWithText(TextField, 'Código o enlace de invitación'),
++      find.widgetWithText(TextField, 'Invitación'),
+       _HouseholdRepository.invitePayload,
+     );
+     await tester.tap(find.text('Continuar'));
+diff --git a/test/household_server_test.dart b/test/household_server_test.dart
+index 79a2883..fef73f5 100644
+--- a/test/household_server_test.dart
++++ b/test/household_server_test.dart
+@@ -177,6 +177,47 @@ void main() {
+     expect(server.calls.last, 'sync');
+   });
+ 
++  testWidgets('the setup code in the place of an invite says where it goes',
++      (tester) async {
++    for (final withServer in [true, false]) {
++      final (households, _) =
++          await open(tester, household: null, withServer: withServer);
++      await tap(tester, 'Pegar invitación');
++      await tester.enterText(find.byType(TextField), 'codigo-de-prueba-123');
++      await tap(tester, 'Continuar');
++      expect(find.textContaining('Eso no es una invitación'), findsOneWidget);
++      expect(
++        find.textContaining('en Conectar este hogar'),
++        withServer ? findsOneWidget : findsNothing,
++      );
++      expect(find.textContaining('Exception'), findsNothing);
++
++      // What was written is still there, and the right one works.
++      expect(find.text('codigo-de-prueba-123'), findsOneWidget);
++      await tester.enterText(find.byType(TextField), ' ${_invite.toPayload()}');
++      await tester.pumpAndSettle();
++      expect(find.textContaining('Eso no es una invitación'), findsNothing);
++      await tap(tester, 'Continuar');
++      expect(find.text('Unirte a este hogar'), findsOneWidget);
++      expect(households.calls, isEmpty);
++    }
++  });
++
++  testWidgets('an invite in the place of the setup code, too', (tester) async {
++    final (_, server) = await open(tester);
++    await tap(tester, 'Conectar este hogar');
++    await tester.enterText(find.byType(TextField), _invite.toPayload());
++    await tap(tester, 'Conectar');
++    expect(find.textContaining('Eso es una invitación'), findsOneWidget);
++    expect(server.calls, isEmpty);
++  });
++
++  testWidgets('scanning something else is explained', (tester) async {
++    await open(tester, household: null, invitePayload: 'https://example.com');
++    expect(find.textContaining('Eso no es una invitación'), findsOneWidget);
++    expect(find.textContaining('Exception'), findsNothing);
++  });
++
+   testWidgets('says how it is going, and what to do', (tester) async {
+     for (final (state, text) in [
+       (const ServerState(ServerPhase.syncing), 'Sincronizando…'),
+@@ -280,7 +321,7 @@ void main() {
+       final (households, server) = await open(tester);
+       server.afterJoining = after;
+       await tap(tester, 'Sumar este teléfono');
+-      await tap(tester, 'Pegar código de invitación');
++      await tap(tester, 'Pegar invitación');
+       await tester.enterText(
+         find.byType(TextField).last,
+         _invite.withServerCode(_code).toPayload(),

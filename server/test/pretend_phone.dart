@@ -66,38 +66,16 @@ class PretendPhone {
   Future<void> sync({SyncPeer? through}) => SyncClient(_store, drawings)
       .syncWith(through ?? peer, isCurrent: () => true);
 
-  Future<Map<String, Object?>> _ask(
-    String path, {
-    Map<String, Object?> data = const {},
-    Map<String, String> headers = const {},
-  }) async {
-    final answer = await _send(
-      'POST',
-      path,
-      headers: headers,
-      body: utf8.encode(jsonEncode(data)),
-    );
-    if (answer.status != 200) {
-      throw ServerRefusal.from(answer.status, answer.body);
-    }
-    return jsonDecode(utf8.decode(answer.body)) as Map<String, Object?>;
-  }
-
-  Future<void> createHome(String setupCode) => _ask(
-        '/homes',
-        data: {'home_id': homeId, 'member_id': memberId, 'key': key},
-        headers: {'x-setup-code': setupCode},
+  Future<void> createHome(String setupCode) => peer.createHome(
+        homeId: homeId,
+        memberId: memberId,
+        setupCode: setupCode,
       );
 
-  Future<String> invite() async => (await _ask(
-        '/invites',
-        headers: {'authorization': 'Bearer $key'},
-      ))['code']! as String;
+  Future<String> invite() => peer.createInvite();
 
-  Future<void> accept(String code) => _ask(
-        '/invites/accept',
-        data: {'code': code, 'member_id': memberId, 'key': key},
-      );
+  Future<void> accept(String code) =>
+      peer.acceptInvite(code: code, memberId: memberId);
 
   /// Adds or changes a product, like someone using the app at [at].
   Future<void> save(

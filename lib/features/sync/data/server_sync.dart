@@ -1,0 +1,371 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/widgets.dart';
+import 'package:heladera_sync/heladera_sync.dart';
+
+import '../../../core/database/app_database.dart';
+
+enum ServerPhase {
+  /// This household doesn't use the server, or this phone isn't in yet.
+  disconnected,
+  syncing,
+  synced,
+
+  /// It didn't work, and it will try again by itself.
+  retrying,
+
+  /// It won't work until someone does something. [ServerState.reason] says what.
+  refused,
+}
+
+class ServerState {
+  const ServerState(this.phase, {this.reason, this.lastSyncedAt});
+
+  final ServerPhase phase;
+
+  /// The word the server used to say no, like `clock`.
+  final String? reason;
+  final DateTime? lastSyncedAt;
+}
+
+/// How long to wait for each thing.
+class ServerSyncTimes {
+  const ServerSyncTimes({
+    this.afterChange = const Duration(milliseconds: 700),
+    this.whileOpen = const Duration(minutes: 1),
+    this.firstRetry = const Duration(seconds: 5),
+    this.longestRetry = const Duration(minutes: 1),
+  });
+
+  /// Several changes in a row go together.
+  final Duration afterChange;
+
+  /// What the others do is only known by asking.
+  final Duration whileOpen;
+  final Duration firstRetry;
+  final Duration longestRetry;
+}
+
+/// Keeps the household the same as on the server while the app is open.
+///
+/// It only decides when to sync and what to do when it doesn't work. What is
+/// sent and how it is merged is the same as between phones.
+class ServerSync with WidgetsBindingObserver {
+  ServerSync(
+    this._database, {
+    required DrawingStore drawings,
+    required ServerSend send,
+    ServerSyncTimes times = const ServerSyncTimes(),
+  })  : _send = send,
+        _times = times,
+        _client = SyncClient(
+          SyncStore(_database, imageStorage: drawings),
+          drawings,
+        ) {
+    WidgetsBinding.instance.addObserver(this);
+    _localChanges = _database.localChanges.listen((_) {
+      if (!_isConnected) return;
+      _changed?.cancel();
+      _changed = Timer(_times.afterChange, () => unawaited(sync()));
+    });
+  }
+
+  // In `local_state`. Changing household deletes all that start with `server_`.
+  static const _keyName = 'server_key';
+  static const _homeName = 'server_home';
+  static const _inviteName = 'server_invite';
+
+  final AppDatabase _database;
+  final ServerSend _send;
+  final ServerSyncTimes _times;
+  final SyncClient _client;
+  final _states = StreamController<ServerState>.broadcast();
+  late final StreamSubscription<void> _localChanges;
+
+  ServerState _state = const ServerState(ServerPhase.disconnected);
+  DateTime? _lastSyncedAt;
+  bool _isConnected = false;
+  bool _inForeground = true;
+  bool _disposed = false;
+
+  /// Changes with the household, to leave what was halfway.
+  int _generation = 0;
+  Future<void>? _running;
+  bool _again = false;
+  Timer? _changed;
+  Timer? _next;
+  late Duration _retry = _times.firstRetry;
+
+  ServerState get state => _state;
+  Stream<ServerState> get states => _states.stream;
+
+  /// The address to use, or null when the app was built without one.
+  ///
+  /// Only a computer on the same network, to develop, can do without `https`.
+  static Uri? parseAddress(String text) {
+    if (text.isEmpty) return null;
+    final address = Uri.tryParse(text);
+    if (address == null ||
+        address.host.isEmpty ||
+        (address.scheme != 'https' &&
+            !(address.scheme == 'http' && _isNearby(address.host)))) {
+      throw ArgumentError.value(text, 'HELADERA_SERVER', 'Needs https');
+    }
+    return address;
+  }
+
+  static bool _isNearby(String host) {
+    if (host == 'localhost') return true;
+    final address = InternetAddress.tryParse(host);
+    if (address == null || address.type != InternetAddressType.IPv4) {
+      return false;
+    }
+    final [a, b, _, _] = address.rawAddress;
+    return a == 127 ||
+        a == 10 ||
+        (a == 172 && b >= 16 && b <= 31) ||
+        (a == 192 && b == 168);
+  }
+
+  /// Call it when the household is known, whenever it changes, and after
+  /// joining one with a code for the server.
+  Future<void> refresh() {
+    _generation++;
+    _retry = _times.firstRetry;
+    _state = const ServerState(ServerPhase.disconnected);
+    return sync();
+  }
+
+  /// Syncs now. If it was already syncing, it does it once more after that, as
+  /// there may be something new.
+  Future<void> sync() {
+    if (_disposed) return Future.value();
+    if (_running case final running?) {
+      _again = true;
+      return running;
+    }
+    return _running = _syncUntilDone().whenComplete(() => _running = null);
+  }
+
+  Future<void> _syncUntilDone() async {
+    _changed?.cancel();
+    _next?.cancel();
+    do {
+      _again = false;
+      await _syncOnce(_generation);
+    } while (_again && !_disposed);
+    _scheduleNext();
+  }
+
+  Future<void> _syncOnce(int generation) async {
+    bool isCurrent() => generation == _generation && !_disposed;
+    try {
+      final account = await _account();
+      if (!isCurrent()) return;
+      _isConnected = account != null;
+      if (account == null) {
+        // If it was already so, it may be saying why.
+        if (_state.phase != ServerPhase.disconnected) {
+          _publish(ServerPhase.disconnected);
+        }
+        return;
+      }
+      _publish(ServerPhase.syncing);
+      final server = ServerSyncPeer(send: _send, key: account.key);
+      if (account.invite case final code?) {
+        await server.acceptInvite(code: code, memberId: account.memberId);
+        await _saveConnected(account);
+      }
+      await _client.syncWith(
+        server,
+        householdId: account.homeId,
+        isCurrent: isCurrent,
+      );
+      if (!isCurrent()) return;
+      _retry = _times.firstRetry;
+      _lastSyncedAt = DateTime.now();
+      _publish(ServerPhase.synced);
+    } on ServerRefusal catch (refusal) {
+      if (isCurrent()) await _onRefusal(refusal);
+    } catch (error, stackTrace) {
+      // No connection, or something changed halfway. Anything else is a mistake
+      // of ours, but trying later doesn't hurt either.
+      if (error is! IOException &&
+          error is! TimeoutException &&
+          error is! SyncInterruptedException) {
+        stderr.writeln('Server sync failed: $error\n$stackTrace');
+      }
+      if (isCurrent()) _publish(ServerPhase.retrying);
+    }
+  }
+
+  Future<void> _onRefusal(ServerRefusal refusal) async {
+    switch (refusal.reason) {
+      case 'key' || 'invite_unknown' || 'invite_used' || 'invite_expired':
+        // This phone isn't in. What it has stays here.
+        await _forget();
+        _isConnected = false;
+        _publish(ServerPhase.disconnected, refusal.reason);
+      case _ when refusal.isTemporary:
+        _publish(ServerPhase.retrying, refusal.reason);
+      default:
+        _publish(ServerPhase.refused, refusal.reason);
+    }
+  }
+
+  void _scheduleNext() {
+    _next?.cancel();
+    if (_disposed || !_inForeground || !_isConnected) return;
+    switch (_state.phase) {
+      case ServerPhase.synced:
+        _next = Timer(_times.whileOpen, () => unawaited(sync()));
+      case ServerPhase.refused when _state.reason == 'protocol':
+        // Only updating the app helps.
+        break;
+      default:
+        _next = Timer(_retry, () => unawaited(sync()));
+        final doubled = _retry * 2;
+        _retry = doubled > _times.longestRetry ? _times.longestRetry : doubled;
+    }
+  }
+
+  // Getting in
+
+  /// Takes the current household to the server.
+  Future<void> createHome(String setupCode) async {
+    final account = await _newAccount();
+    await ServerSyncPeer(send: _send, key: account.key).createHome(
+      homeId: account.homeId,
+      memberId: account.memberId,
+      setupCode: setupCode,
+    );
+    await _saveConnected(account);
+    await refresh();
+  }
+
+  /// Gets in with a [code] as soon as there is a connection.
+  Future<void> join(String code) async {
+    await _newAccount(invite: code);
+    await refresh();
+  }
+
+  /// A code for another phone, or null if this household isn't on the server.
+  Future<String?> createInvite() async {
+    final account = await _account();
+    if (account == null || account.invite != null) return null;
+    return ServerSyncPeer(send: _send, key: account.key).createInvite();
+  }
+
+  /// Null when this phone isn't in, and has no code to try.
+  Future<_Account?> _account() =>
+      _database.database.transaction((transaction) async {
+        final households = await transaction.query('household', limit: 1);
+        final saved = {
+          for (final row in await transaction.query('local_state'))
+            row['key']! as String: row['value']! as String,
+        };
+        final key = saved[_keyName];
+        final memberId = saved['member_id'];
+        if (households.isEmpty || key == null || memberId == null) return null;
+        final homeId = households.first['id']! as String;
+        final isIn = saved[_homeName] == homeId;
+        final invite = saved[_inviteName];
+        if (!isIn && invite == null) return null;
+        return _Account(homeId, memberId, key, isIn ? null : invite);
+      });
+
+  /// The key is made up here and saved before asking. If the answer gets lost,
+  /// asking again with the same one works.
+  Future<_Account> _newAccount({String? invite}) =>
+      _database.database.transaction((transaction) async {
+        final households = await transaction.query('household', limit: 1);
+        final saved = {
+          for (final row in await transaction.query('local_state'))
+            row['key']! as String: row['value']! as String,
+        };
+        if (households.isEmpty || saved['member_id'] == null) {
+          throw StateError('Primero tenés que crear un hogar');
+        }
+        final random = Random.secure();
+        final key = saved[_keyName] ??
+            base64Url.encode(List.generate(32, (_) => random.nextInt(256)));
+        final values = {_keyName: key, if (invite != null) _inviteName: invite};
+        for (final MapEntry(key: name, :value) in values.entries) {
+          await transaction
+              .delete('local_state', where: 'key = ?', whereArgs: [name]);
+          await transaction
+              .insert('local_state', {'key': name, 'value': value});
+        }
+        return _Account(
+          households.first['id']! as String,
+          saved['member_id']!,
+          key,
+          invite,
+        );
+      });
+
+  /// Only if the household didn't change while asking.
+  Future<void> _saveConnected(_Account account) =>
+      _database.database.transaction((transaction) async {
+        final rows = await transaction.query(
+          'local_state',
+          where: 'key = ? AND value = ?',
+          whereArgs: [_keyName, account.key],
+        );
+        if (rows.isEmpty) throw const SyncInterruptedException();
+        for (final name in [_homeName, _inviteName]) {
+          await transaction
+              .delete('local_state', where: 'key = ?', whereArgs: [name]);
+        }
+        await transaction
+            .insert('local_state', {'key': _homeName, 'value': account.homeId});
+      });
+
+  Future<void> _forget() => _database.database.transaction((transaction) async {
+        for (final name in const [_keyName, _homeName, _inviteName]) {
+          await transaction
+              .delete('local_state', where: 'key = ?', whereArgs: [name]);
+        }
+      });
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _inForeground = false;
+      _next?.cancel();
+    } else if (state == AppLifecycleState.resumed && !_inForeground) {
+      _inForeground = true;
+      _retry = _times.firstRetry;
+      if (_isConnected) unawaited(sync());
+    }
+  }
+
+  void _publish(ServerPhase phase, [String? reason]) {
+    _state = ServerState(phase, reason: reason, lastSyncedAt: _lastSyncedAt);
+    if (!_states.isClosed) _states.add(_state);
+  }
+
+  Future<void> dispose() async {
+    _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
+    _changed?.cancel();
+    _next?.cancel();
+    await _localChanges.cancel();
+    await _states.close();
+  }
+}
+
+/// Who this phone is for the server.
+class _Account {
+  const _Account(this.homeId, this.memberId, this.key, this.invite);
+
+  final String homeId;
+  final String memberId;
+  final String key;
+
+  /// The code to get in with, while it isn't.
+  final String? invite;
+}

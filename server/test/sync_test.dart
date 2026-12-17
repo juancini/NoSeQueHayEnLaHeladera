@@ -5,8 +5,8 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:heladera_server/heladera_server.dart';
+import 'package:heladera_server/testing.dart';
 import 'package:heladera_sync/heladera_sync.dart';
-import 'package:shelf/shelf.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:test/test.dart';
 
@@ -121,23 +121,7 @@ void main() {
         now: now,
       );
 
-  Future<({int status, Uint8List body})> send(
-    String method,
-    String path, {
-    required Map<String, String> headers,
-    required List<int> body,
-  }) async {
-    final response = await server(
-      Request(
-        method,
-        Uri.parse('http://server$path'),
-        headers: headers,
-        body: body,
-      ),
-    );
-    final bytes = await response.read().expand((chunk) => chunk).toList();
-    return (status: response.statusCode, body: Uint8List.fromList(bytes));
-  }
+  final send = sendTo(() => server);
 
   Future<PretendPhone> phone(int home, int member, String name) async {
     final phone = await PretendPhone.inHome(

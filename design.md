@@ -117,8 +117,8 @@ An app that remembers for you what needs to be bought for the house!
 
 - **Sync with other people in the household**
   - Over local WiFi / LAN, with no server and no third parties.
-  - From anywhere, through our server, for homes with the paid plan. The server
-    exists but the app doesn't use it yet (see [Server](#16-server-in-progress)).
+  - From anywhere, through our server, for homes with the paid plan (see
+    [Server](#16-server-in-progress)).
   - Consolidates the lists of everyone in the house.
 
 ### Non-functional
@@ -163,7 +163,7 @@ flowchart LR
     Reg --> Central[("central.sqlite")]
   end
   SyncA <-->|"Wi-Fi, signed with the household secret"| SyncB
-  SyncA -.->|"internet, with the phone's key (step 3a)"| Http
+  SyncA -->|"internet, with the phone's key"| Http
 ```
 
 There are three Dart projects in this repository:
@@ -903,7 +903,8 @@ Discovery must not bypass response signature verification or household checks.
 
 ## 16. Server (in progress)
 
-For homes with the paid plan, so they sync from anywhere. The app doesn't use it yet.
+For homes with the paid plan, so they sync from anywhere. The app only uses it when it
+is built with `--dart-define=HELADERA_SERVER=https://…`.
 
 - **It is one more phone.** It answers the same messages and merges with the same
   code, in `packages/heladera_sync`. It has no say of its own: the newest change wins,
@@ -950,12 +951,29 @@ For homes with the paid plan, so they sync from anywhere. The app doesn't use it
 | 2b | Server: homes, invites and keys | Done |
 | 2c | Server: syncing | Done |
 | 3a | Small syncs, in parts, that survive dropped connections | Done |
-| | The app syncs with the server | Next |
-| 3b | Connecting the home from its screen | |
+| | The app syncs with the server | Done |
+| 3b | Connecting the home from its screen | Next |
 | 4 | The server tells open phones that something changed | |
 | 5 | Online, for our home | |
 | 6 | Accounts, and removing a phone | |
 | 7 | Payments | |
+
+### In the app
+
+`ServerSync` decides when to sync and what to do when it doesn't work.
+
+- **When:** on opening the app or coming back to it, 0.7 seconds after a change, and
+  every minute while it is open. After a failure, in 5 seconds, then 10, up to a minute.
+  In the background it rests.
+- **What the phone saves** is in `local_state`: its key, the household it got into, and
+  the invite code while it hasn't been used. Changing household deletes them. The key is
+  saved before asking, so losing the answer doesn't lock the phone out.
+- **When the server says no:** a wrong clock or a full home is shown and tried again
+  later. A version that is too old isn't tried again. A phone that was removed
+  disconnects and keeps its list.
+- **Changing household in the middle of a sync** stops it: reading what to send and saving
+  what arrives both check that the household is still the same.
+- Sync over Wi-Fi stays on too, and both can run at once.
 
 ### When a sync gets interrupted
 

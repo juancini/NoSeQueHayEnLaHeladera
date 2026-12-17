@@ -1,0 +1,1068 @@
+diff --git a/design.md b/design.md
+index fb0ab1e..f8e834f 100644
+--- a/design.md
++++ b/design.md
+@@ -952,8 +952,8 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
+ | 2c | Server: syncing | Done |
+ | 3a | Small syncs, in parts, that survive dropped connections | Done |
+ | | The app syncs with the server | Done |
+-| 3b | Connecting the home from its screen | Next |
+-| 4 | The server tells open phones that something changed | |
++| 3b | Connecting the home from its screen | Done |
++| 4 | The server tells open phones that something changed | Next |
+ | 5 | Online, for our home | |
+ | 6 | Accounts, and removing a phone | |
+ | 7 | Payments | |
+@@ -971,6 +971,11 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
+ - **When the server says no:** a wrong clock or a full home is shown and tried again
+   later. A version that is too old isn't tried again. A phone that was removed
+   disconnects and keeps its list.
++- **Getting in** is done from **Tu hogar**. The first phone connects the household with
++  the setup code. From then on its invites also carry a code for the server, in `code`,
++  which older versions ignore. Someone new joins the household and the server with one
++  scan, and someone who was already in the household only joins the server. Without a
++  connection to make a code, the invite says that it is only good for the same network.
+ - **Changing household in the middle of a sync** stops it: reading what to send and saving
+   what arrives both check that the household is still the same.
+ - Sync over Wi-Fi stays on too, and both can run at once.
+diff --git a/lib/features/household/domain/entities/household_invite.dart b/lib/features/household/domain/entities/household_invite.dart
+index 903b64d..728befb 100644
+--- a/lib/features/household/domain/entities/household_invite.dart
++++ b/lib/features/household/domain/entities/household_invite.dart
+@@ -5,14 +5,27 @@ class HouseholdInvite {
+     required this.householdId,
+     required this.householdName,
+     required this.secret,
++    this.serverCode,
+   });
+ 
+   static const scheme = 'nsqhelh';
++  static final _code = RegExp(r'^[A-Za-z0-9_=-]{16,64}$');
+ 
+   final String householdId;
+   final String householdName;
+   final String secret;
+ 
++  /// Lets one phone into the household's copy on the server. Null when it isn't
++  /// there, and unknown to older versions, which ignore it.
++  final String? serverCode;
++
++  HouseholdInvite withServerCode(String code) => HouseholdInvite(
++        householdId: householdId,
++        householdName: householdName,
++        secret: secret,
++        serverCode: code,
++      );
++
+   String toPayload() => Uri(
+         scheme: scheme,
+         host: 'household',
+@@ -21,6 +34,7 @@ class HouseholdInvite {
+           'id': householdId,
+           'name': householdName,
+           'secret': secret,
++          if (serverCode case final code?) 'code': code,
+         },
+       ).toString();
+ 
+@@ -42,6 +56,7 @@ class HouseholdInvite {
+       uri.queryParameters['id'],
+       uri.queryParameters['name'],
+       uri.queryParameters['secret'],
++      serverCode: uri.queryParameters['code'],
+     );
+   }
+ 
+@@ -69,8 +84,9 @@ class HouseholdInvite {
+   static HouseholdInvite _fromValues(
+     String? householdId,
+     String? householdName,
+-    String? secret,
+-  ) {
++    String? secret, {
++    String? serverCode,
++  }) {
+     if (householdId == null ||
+         householdId.trim().isEmpty ||
+         householdName == null ||
+@@ -91,6 +107,8 @@ class HouseholdInvite {
+       householdId: householdId,
+       householdName: householdName,
+       secret: secret,
++      serverCode:
++          serverCode != null && _code.hasMatch(serverCode) ? serverCode : null,
+     );
+   }
+ }
+diff --git a/lib/features/household/presentation/pages/household_page.dart b/lib/features/household/presentation/pages/household_page.dart
+index e4d8441..9e35a50 100644
+--- a/lib/features/household/presentation/pages/household_page.dart
++++ b/lib/features/household/presentation/pages/household_page.dart
+@@ -3,14 +3,19 @@ import 'dart:io';
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:heladera_sync/heladera_sync.dart';
+ import 'package:qr_flutter/qr_flutter.dart';
+ 
+ import '../../../../core/theme/cafe_theme.dart';
+ import '../../../../core/widgets/cafe_button.dart';
+ import '../../../../core/widgets/cafe_panel.dart';
+ import '../../../../core/widgets/cafe_sign.dart';
++import '../../../sync/data/server_sync.dart';
+ import '../../../sync/data/sync_service.dart';
+ import '../../../sync/presentation/providers/sync_providers.dart';
++import '../../../sync/presentation/server_messages.dart';
++import '../../../sync/presentation/widgets/server_section.dart';
++import '../../../sync/presentation/widgets/sync_status_box.dart';
+ import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
+ import '../../domain/entities/household_invite.dart';
+ import '../providers/household_providers.dart';
+@@ -80,6 +85,32 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+     await _reviewInvite(context, ref, payload);
+   }
+ 
++  /// With an invite of someone who is already on the server.
++  Future<void> _addThisPhone(BuildContext context, WidgetRef ref) async {
++    final paste = await showModalBottomSheet<bool>(
++      context: context,
++      builder: (context) => SafeArea(
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            ListTile(
++              leading: const Icon(Icons.qr_code_scanner),
++              title: const Text('Escanear invitación'),
++              onTap: () => Navigator.of(context).pop(false),
++            ),
++            ListTile(
++              leading: const Icon(Icons.content_paste),
++              title: const Text('Pegar código de invitación'),
++              onTap: () => Navigator.of(context).pop(true),
++            ),
++          ],
++        ),
++      ),
++    );
++    if (paste == null || !context.mounted) return;
++    await (paste ? _pasteInvite(context, ref) : _joinHousehold(context, ref));
++  }
++
+   Future<void> _reviewInvite(
+     BuildContext context,
+     WidgetRef ref,
+@@ -100,7 +131,12 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+       final currentHousehold =
+           await ref.read(householdRepositoryProvider).current();
+       if (!context.mounted) return;
+-      if (currentHousehold?.id == invite.householdId) return;
++      if (currentHousehold?.id == invite.householdId) {
++        // The same household: there is nothing to join, but this phone may
++        // still have to get into its copy on the server.
++        await _joinServer(context, ref, invite);
++        return;
++      }
+     } catch (error) {
+       if (context.mounted) {
+         ScaffoldMessenger.of(context).showSnackBar(
+@@ -137,6 +173,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+     try {
+       await ref.read(householdRepositoryProvider).joinFromQr(payload, name);
+       ref.invalidate(currentHouseholdProvider);
++      if (context.mounted) await _joinServer(context, ref, invite);
+     } catch (error) {
+       if (context.mounted) {
+         ScaffoldMessenger.of(context).showSnackBar(
+@@ -146,10 +183,62 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+     }
+   }
+ 
++  Future<void> _joinServer(
++    BuildContext context,
++    WidgetRef ref,
++    HouseholdInvite invite,
++  ) async {
++    final server = ref.read(serverSyncProvider);
++    final code = invite.serverCode;
++    if (server == null || code == null) return;
++    final messenger = ScaffoldMessenger.of(context);
++    await server.join(code);
++    messenger.showSnackBar(
++      SnackBar(
++        content: Text(
++          switch (server.state.phase) {
++            ServerPhase.synced ||
++            ServerPhase.syncing =>
++              'Este teléfono ya se sincroniza por internet.',
++            ServerPhase.retrying => 'Este teléfono se va a conectar solo cuando '
++                'haya conexión con el servidor.',
++            _ => serverStateMessage(server.state),
++          },
++        ),
++      ),
++    );
++  }
++
++  /// The invite with a code for the server, when the household is there. Without
++  /// a connection it still works for the same network.
++  Future<({String payload, String? warning})> _makeInvite(WidgetRef ref) async {
++    final payload =
++        await ref.read(householdRepositoryProvider).inviteQrPayload();
++    String? problem;
++    try {
++      final code = await ref.read(serverSyncProvider)?.createInvite();
++      if (code == null) return (payload: payload, warning: null);
++      return (
++        payload: HouseholdInvite.fromPayload(payload)
++            .withServerCode(code)
++            .toPayload(),
++        warning: null,
++      );
++    } on ServerRefusal catch (refusal) {
++      problem = serverRefusalMessage(refusal.reason);
++    } catch (_) {
++      problem = 'No hay conexión con el servidor.';
++    }
++    return (
++      payload: payload,
++      warning: '$problem Esta invitación solo sirve para sincronizar en la '
++          'misma red.',
++    );
++  }
++
+   Future<void> _showInvite(BuildContext context, WidgetRef ref) async {
+     try {
+-      final payload =
+-          await ref.read(householdRepositoryProvider).inviteQrPayload();
++      final (:payload, :warning) = await _makeInvite(ref);
+       if (!context.mounted) return;
+       await showDialog<void>(
+         context: context,
+@@ -171,9 +260,18 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+                   ),
+                 ),
+               ),
++              if (warning != null) ...[
++                const SizedBox(height: 16),
++                Text(warning),
++              ],
+             ],
+           ),
+           actions: [
++            TextButton(
++              onPressed: () =>
++                  Clipboard.setData(ClipboardData(text: payload)),
++              child: const Text('Copiar'),
++            ),
+             TextButton(
+               onPressed: () => Navigator.of(context).pop(),
+               child: const Text('Listo'),
+@@ -298,6 +396,14 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+                       else ...[
+                         _buildInvite(),
+                         const SizedBox(height: 14),
++                        if (ref.watch(serverSyncProvider)
++                            case final server?) ...[
++                          ServerSection(
++                            sync: server,
++                            onScanInvite: () => _addThisPhone(context, ref),
++                          ),
++                          const SizedBox(height: 14),
++                        ],
+                         _buildSync(),
+                       ],
+                       const SizedBox(height: 14),
+@@ -504,38 +610,11 @@ class _SyncStatus extends StatelessWidget {
+       SyncPhase.synced => CafeColors.leaf,
+       _ => CafeColors.coffee,
+     };
+-    final lastSyncedAt = state.lastSyncedAt;
+-    return Container(
+-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+-      decoration: BoxDecoration(
+-        color: CafeColors.cream,
+-        borderRadius: BorderRadius.circular(14),
+-        border: Border.all(color: CafeColors.creamEdge, width: 2),
+-      ),
+-      child: Row(
+-        children: [
+-          Icon(icon, color: color),
+-          const SizedBox(width: 10),
+-          Expanded(
+-            child: Column(
+-              crossAxisAlignment: CrossAxisAlignment.start,
+-              children: [
+-                Text(status, style: TextStyle(color: color)),
+-                if (lastSyncedAt != null) ...[
+-                  const SizedBox(height: 2),
+-                  Text(
+-                    'Última sincronización exitosa: '
+-                    '${MaterialLocalizations.of(context).formatTimeOfDay(
+-                      TimeOfDay.fromDateTime(lastSyncedAt),
+-                    )}.',
+-                    style: theme.textTheme.bodySmall,
+-                  ),
+-                ],
+-              ],
+-            ),
+-          ),
+-        ],
+-      ),
++    return SyncStatusBox(
++      icon: icon,
++      text: status,
++      color: color,
++      lastSyncedAt: state.lastSyncedAt,
+     );
+   }
+ }
+diff --git a/lib/features/sync/data/server_sync.dart b/lib/features/sync/data/server_sync.dart
+index 2c9fafb..b994aab 100644
+--- a/lib/features/sync/data/server_sync.dart
++++ b/lib/features/sync/data/server_sync.dart
+@@ -11,6 +11,8 @@ import '../../../core/database/app_database.dart';
+ enum ServerPhase {
+   /// This household doesn't use the server, or this phone isn't in yet.
+   disconnected,
++
++  /// The first time. Later it keeps saying how the last one went.
+   syncing,
+   synced,
+ 
+@@ -173,7 +175,10 @@ class ServerSync with WidgetsBindingObserver {
+         }
+         return;
+       }
+-      _publish(ServerPhase.syncing);
++      // It syncs often, and saying so every time would only flicker.
++      if (_state.phase == ServerPhase.disconnected) {
++        _publish(ServerPhase.syncing);
++      }
+       final server = ServerSyncPeer(send: _send, key: account.key);
+       if (account.invite case final code?) {
+         await server.acceptInvite(code: code, memberId: account.memberId);
+@@ -289,6 +294,12 @@ class ServerSync with WidgetsBindingObserver {
+         if (households.isEmpty || saved['member_id'] == null) {
+           throw StateError('Primero tenés que crear un hogar');
+         }
++        final homeId = households.first['id']! as String;
++        // It is in already, so there is no code to try.
++        if (saved case {_keyName: final key, _homeName: final home}
++            when home == homeId) {
++          return _Account(homeId, saved['member_id']!, key, null);
++        }
+         final random = Random.secure();
+         final key = saved[_keyName] ??
+             base64Url.encode(List.generate(32, (_) => random.nextInt(256)));
+@@ -299,12 +310,7 @@ class ServerSync with WidgetsBindingObserver {
+           await transaction
+               .insert('local_state', {'key': name, 'value': value});
+         }
+-        return _Account(
+-          households.first['id']! as String,
+-          saved['member_id']!,
+-          key,
+-          invite,
+-        );
++        return _Account(homeId, saved['member_id']!, key, invite);
+       });
+ 
+   /// Only if the household didn't change while asking.
+diff --git a/lib/features/sync/presentation/server_messages.dart b/lib/features/sync/presentation/server_messages.dart
+new file mode 100644
+index 0000000..26ee393
+--- /dev/null
++++ b/lib/features/sync/presentation/server_messages.dart
+@@ -0,0 +1,38 @@
++import '../data/server_sync.dart';
++
++/// What to tell the person when the server says no. It only sends a word.
++String serverRefusalMessage(String reason) => switch (reason) {
++      'setup_code' => 'Ese código de activación no es correcto.',
++      'home_exists' => 'Este hogar ya está conectado desde otro teléfono. '
++          'Pedile a alguien que ya esté que te muestre una invitación.',
++      'home_full' => 'El hogar ya tiene 20 teléfonos conectados.',
++      'phone_exists' => 'Este teléfono no se pudo conectar. Pedí otra '
++          'invitación.',
++      'invite_unknown' ||
++      'invite_used' ||
++      'invite_expired' =>
++        'Esa invitación ya no sirve. Pedí una nueva.',
++      'key' => 'Este teléfono ya no está conectado. Tu lista sigue acá. Para '
++          'volver a conectarlo, pedí una invitación.',
++      'too_many_attempts' => 'Hubo demasiados intentos. Esperá unos minutos.',
++      'clock' => 'La hora de este teléfono está mal. Corregila para volver a '
++          'sincronizar.',
++      'protocol' => 'Actualizá la app para volver a sincronizar.',
++      'too_many_products' => 'El hogar llegó al máximo de productos. Eliminá '
++          'algunos para volver a sincronizar.',
++      'no_space' => 'El hogar llegó al máximo de espacio para dibujos. Eliminá '
++          'algunos productos para volver a sincronizar.',
++      _ => 'El servidor no pudo sincronizar ($reason).',
++    };
++
++/// What the sync with the server is doing.
++String serverStateMessage(ServerState state) => switch (state.phase) {
++      ServerPhase.syncing => 'Sincronizando…',
++      ServerPhase.synced => 'Lista sincronizada',
++      ServerPhase.retrying => state.reason == 'too_many_attempts'
++          ? serverRefusalMessage(state.reason!)
++          : 'No se pudo conectar con el servidor. Se vuelve a intentar sola.',
++      ServerPhase.refused => serverRefusalMessage(state.reason ?? ''),
++      ServerPhase.disconnected =>
++        state.reason == null ? '' : serverRefusalMessage(state.reason!),
++    };
+diff --git a/lib/features/sync/presentation/widgets/server_section.dart b/lib/features/sync/presentation/widgets/server_section.dart
+new file mode 100644
+index 0000000..1097725
+--- /dev/null
++++ b/lib/features/sync/presentation/widgets/server_section.dart
+@@ -0,0 +1,186 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:heladera_sync/heladera_sync.dart';
++
++import '../../../../core/theme/cafe_theme.dart';
++import '../../../../core/widgets/cafe_button.dart';
++import '../../../../core/widgets/cafe_panel.dart';
++import '../../data/server_sync.dart';
++import '../providers/sync_providers.dart';
++import '../server_messages.dart';
++import 'sync_status_box.dart';
++
++/// Connects the household to the server and says how it is going.
++class ServerSection extends ConsumerStatefulWidget {
++  const ServerSection({
++    required this.sync,
++    required this.onScanInvite,
++    super.key,
++  });
++
++  final ServerSync sync;
++
++  /// For a household that someone else already connected.
++  final VoidCallback onScanInvite;
++
++  @override
++  ConsumerState<ServerSection> createState() => _ServerSectionState();
++}
++
++class _ServerSectionState extends ConsumerState<ServerSection> {
++  bool _connecting = false;
++  bool _syncing = false;
++
++  Future<void> _connect() async {
++    final code = await showDialog<String>(
++      context: context,
++      builder: (_) => const _SetupCodeDialog(),
++    );
++    if (code == null || !mounted) return;
++    setState(() => _connecting = true);
++    String? problem;
++    try {
++      await widget.sync.createHome(code);
++    } on ServerRefusal catch (refusal) {
++      problem = serverRefusalMessage(refusal.reason);
++    } catch (_) {
++      problem = 'No se pudo conectar con el servidor. Probá de nuevo.';
++    }
++    if (!mounted) return;
++    setState(() => _connecting = false);
++    if (problem != null) {
++      ScaffoldMessenger.of(context)
++          .showSnackBar(SnackBar(content: Text(problem)));
++    }
++  }
++
++  Future<void> _syncNow() async {
++    setState(() => _syncing = true);
++    await widget.sync.sync();
++    if (mounted) setState(() => _syncing = false);
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final state = ref.watch(serverStateProvider).when(
++          data: (state) => state,
++          loading: () => widget.sync.state,
++          error: (_, __) => widget.sync.state,
++        );
++    return CafePanel(
++      icon: Icons.cloud,
++      title: 'Sincronización por internet',
++      children: state.phase == ServerPhase.disconnected
++          ? _buildDisconnected(context, state)
++          : _buildConnected(context, state),
++    );
++  }
++
++  List<Widget> _buildDisconnected(BuildContext context, ServerState state) => [
++        const Text(
++          'Con el hogar conectado, las listas compartidas se sincronizan desde '
++          'cualquier lugar. Las privadas no salen de este teléfono.',
++        ),
++        const SizedBox(height: 12),
++        if (state.reason != null) ...[
++          SyncStatusBox(
++            icon: Icons.error_outline,
++            text: serverStateMessage(state),
++            color: Theme.of(context).colorScheme.error,
++          ),
++          const SizedBox(height: 12),
++        ],
++        CafeButton(
++          icon: Icons.cloud_upload,
++          label: _connecting ? 'Conectando…' : 'Conectar este hogar',
++          color: CafeButtonColor.leaf,
++          busy: _connecting,
++          onPressed: _connecting ? null : _connect,
++        ),
++        const SizedBox(height: 12),
++        const Text(
++          '¿Alguien de tu hogar ya lo conectó? Escaneá una invitación suya.',
++        ),
++        const SizedBox(height: 8),
++        CafeButton(
++          icon: Icons.qr_code_scanner,
++          label: 'Sumar este teléfono',
++          onPressed: _connecting ? null : widget.onScanInvite,
++        ),
++      ];
++
++  List<Widget> _buildConnected(BuildContext context, ServerState state) {
++    final (icon, color) = switch (state.phase) {
++      ServerPhase.synced => (Icons.check_circle, CafeColors.leaf),
++      ServerPhase.retrying => (Icons.cloud_off, CafeColors.coffee),
++      ServerPhase.refused => (
++          Icons.error_outline,
++          Theme.of(context).colorScheme.error,
++        ),
++      _ => (Icons.sync, CafeColors.coffee),
++    };
++    return [
++      const Text(
++        'El hogar está conectado. Las listas compartidas se sincronizan desde '
++        'cualquier lugar mientras la app está abierta.',
++      ),
++      const SizedBox(height: 12),
++      SyncStatusBox(
++        icon: icon,
++        text: serverStateMessage(state),
++        color: color,
++        lastSyncedAt: state.lastSyncedAt,
++      ),
++      const SizedBox(height: 12),
++      CafeButton(
++        icon: Icons.sync,
++        label: _syncing ? 'Sincronizando…' : 'Sincronizar por internet',
++        color: CafeButtonColor.caramel,
++        busy: _syncing,
++        onPressed: _syncing ? null : _syncNow,
++      ),
++    ];
++  }
++}
++
++class _SetupCodeDialog extends StatefulWidget {
++  const _SetupCodeDialog();
++
++  @override
++  State<_SetupCodeDialog> createState() => _SetupCodeDialogState();
++}
++
++class _SetupCodeDialogState extends State<_SetupCodeDialog> {
++  final _controller = TextEditingController();
++
++  @override
++  void dispose() {
++    _controller.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) => AlertDialog(
++        title: const Text('Conectar este hogar'),
++        content: TextField(
++          controller: _controller,
++          autofocus: true,
++          autocorrect: false,
++          enableSuggestions: false,
++          decoration: const InputDecoration(labelText: 'Código de activación'),
++        ),
++        actions: [
++          TextButton(
++            onPressed: () => Navigator.of(context).pop(),
++            child: const Text('Cancelar'),
++          ),
++          FilledButton(
++            onPressed: () {
++              final code = _controller.text.trim();
++              if (code.isNotEmpty) Navigator.of(context).pop(code);
++            },
++            child: const Text('Conectar'),
++          ),
++        ],
++      );
++}
+diff --git a/lib/features/sync/presentation/widgets/sync_status_box.dart b/lib/features/sync/presentation/widgets/sync_status_box.dart
+new file mode 100644
+index 0000000..b2152c3
+--- /dev/null
++++ b/lib/features/sync/presentation/widgets/sync_status_box.dart
+@@ -0,0 +1,56 @@
++import 'package:flutter/material.dart';
++
++import '../../../../core/theme/cafe_theme.dart';
++
++/// What a sync is doing now, and when it last worked.
++class SyncStatusBox extends StatelessWidget {
++  const SyncStatusBox({
++    required this.icon,
++    required this.text,
++    required this.color,
++    this.lastSyncedAt,
++    super.key,
++  });
++
++  final IconData icon;
++  final String text;
++  final Color color;
++  final DateTime? lastSyncedAt;
++
++  @override
++  Widget build(BuildContext context) {
++    final lastSyncedAt = this.lastSyncedAt;
++    return Container(
++      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
++      decoration: BoxDecoration(
++        color: CafeColors.cream,
++        borderRadius: BorderRadius.circular(14),
++        border: Border.all(color: CafeColors.creamEdge, width: 2),
++      ),
++      child: Row(
++        children: [
++          Icon(icon, color: color),
++          const SizedBox(width: 10),
++          Expanded(
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                Text(text, style: TextStyle(color: color)),
++                if (lastSyncedAt != null) ...[
++                  const SizedBox(height: 2),
++                  Text(
++                    'Última sincronización exitosa: '
++                    '${MaterialLocalizations.of(context).formatTimeOfDay(
++                      TimeOfDay.fromDateTime(lastSyncedAt),
++                    )}.',
++                    style: Theme.of(context).textTheme.bodySmall,
++                  ),
++                ],
++              ],
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++}
+diff --git a/test/household_invite_test.dart b/test/household_invite_test.dart
+index 80ee564..2527bd6 100644
+--- a/test/household_invite_test.dart
++++ b/test/household_invite_test.dart
+@@ -22,6 +22,28 @@ void main() {
+     expect(decoded.secret, invite.secret);
+   });
+ 
++  test('carries a code for the server, or nothing', () {
++    final invite = HouseholdInvite(
++      householdId: 'household-123',
++      householdName: 'Casa',
++      secret: secret,
++    );
++    expect(invite.toPayload(), isNot(contains('code')));
++    expect(HouseholdInvite.fromPayload(invite.toPayload()).serverCode, isNull);
++
++    final code = base64UrlEncode(List.filled(18, 251));
++    final withCode = invite.withServerCode(code);
++    final decoded = HouseholdInvite.fromPayload(withCode.toPayload());
++    expect((decoded.serverCode, decoded.secret), (code, secret));
++    // A strange one doesn't spoil the rest of the invite.
++    for (final strange in ['', 'short', 'a b' * 10, 'x' * 500]) {
++      final odd = HouseholdInvite.fromPayload(
++        invite.withServerCode(strange).toPayload(),
++      );
++      expect((odd.householdId, odd.serverCode), ('household-123', null));
++    }
++  });
++
+   test('continues to read existing v1 JSON invitations', () {
+     final payload = jsonEncode({
+       'version': 1,
+diff --git a/test/household_server_test.dart b/test/household_server_test.dart
+new file mode 100644
+index 0000000..bf9e041
+--- /dev/null
++++ b/test/household_server_test.dart
+@@ -0,0 +1,284 @@
++import 'dart:async';
++import 'dart:convert';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:heladera_sync/heladera_sync.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/household.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/household_invite.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/domain/repositories/household_repository.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/pages/household_page.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/reminders/domain/entities/reminder_schedule.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/providers/reminder_providers.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_service.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
++
++const _code = 'AbCdEfGhIjKlMnOpQrStUvWx';
++final _invite = HouseholdInvite(
++  householdId: 'home',
++  householdName: 'Casa',
++  secret: base64UrlEncode(List.filled(32, 7)),
++);
++
++class _Households implements HouseholdRepository {
++  _Households(this.household);
++
++  Household? household;
++  final List<String> calls = [];
++
++  @override
++  Future<Household?> current() async => household;
++
++  @override
++  Future<String> inviteQrPayload() async => _invite.toPayload();
++
++  @override
++  Future<void> joinFromQr(String payload, String myName) async {
++    calls.add('join household');
++    household = const Household(id: 'home', name: 'Casa');
++  }
++
++  @override
++  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
++}
++
++class _Server implements ServerSync {
++  _Server(this.calls, this.state);
++
++  final List<String> calls;
++  final _states = StreamController<ServerState>.broadcast();
++
++  /// Thrown by the next request, if any.
++  Object? problem;
++  ServerState afterJoining = const ServerState(ServerPhase.synced);
++  String? code = _code;
++
++  @override
++  ServerState state;
++
++  @override
++  Stream<ServerState> get states => _states.stream;
++
++  void publish(ServerState next) => _states.add(state = next);
++
++  @override
++  Future<void> createHome(String setupCode) async {
++    calls.add('connect $setupCode');
++    if (problem case final problem?) throw problem;
++    publish(const ServerState(ServerPhase.synced));
++  }
++
++  @override
++  Future<void> join(String code) async {
++    calls.add('join server $code');
++    publish(afterJoining);
++  }
++
++  @override
++  Future<String?> createInvite() async {
++    if (problem case final problem?) throw problem;
++    return code;
++  }
++
++  @override
++  Future<void> sync() async => calls.add('sync');
++
++  @override
++  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
++}
++
++void main() {
++  const home = Household(id: 'home', name: 'Casa');
++
++  Future<(_Households, _Server)> open(
++    WidgetTester tester, {
++    Household? household = home,
++    ServerState state = const ServerState(ServerPhase.disconnected),
++    bool withServer = true,
++    String? invitePayload,
++  }) async {
++    tester.view
++      ..physicalSize = const Size(420, 1600)
++      ..devicePixelRatio = 1;
++    addTearDown(tester.view.reset);
++    final households = _Households(household);
++    final server = _Server(households.calls, state);
++    await tester.pumpWidget(const SizedBox());
++    await tester.pumpWidget(
++      ProviderScope(
++        overrides: [
++          householdRepositoryProvider.overrideWithValue(households),
++          currentHouseholdProvider.overrideWith((ref) => households.current()),
++          syncStateProvider.overrideWith((ref) => Stream.value(SyncState.idle)),
++          serverSyncProvider.overrideWithValue(withServer ? server : null),
++          remindersProvider.overrideWith(
++            (ref) => Stream.value(const <ReminderSchedule>[]),
++          ),
++        ],
++        child: MaterialApp(home: HouseholdPage(invitePayload: invitePayload)),
++      ),
++    );
++    await tester.pumpAndSettle();
++    return (households, server);
++  }
++
++  Future<void> tap(WidgetTester tester, String text) async {
++    await tester.tap(find.text(text));
++    await tester.pumpAndSettle();
++  }
++
++  /// The invite someone would paste in the other phone.
++  Future<HouseholdInvite> copyInvite(WidgetTester tester) async {
++    String? copied;
++    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
++      SystemChannels.platform,
++      (call) async {
++        if (call.method == 'Clipboard.setData') {
++          copied = (call.arguments as Map)['text'] as String;
++        }
++        return null;
++      },
++    );
++    await tap(tester, 'Invitar a alguien');
++    await tap(tester, 'Copiar');
++    return HouseholdInvite.fromPayload(copied!);
++  }
++
++  testWidgets('without a server, nothing about it shows', (tester) async {
++    await open(tester, withServer: false);
++    expect(find.textContaining('internet'), findsNothing);
++    final invite = await copyInvite(tester);
++    expect((invite.householdId, invite.serverCode), ('home', null));
++    expect(find.textContaining('misma red'), findsOneWidget);
++  });
++
++  testWidgets('the household is connected with the setup code', (tester) async {
++    final (_, server) = await open(tester);
++    server.problem = const ServerRefusal(403, 'setup_code');
++    await tap(tester, 'Conectar este hogar');
++    await tester.enterText(find.byType(TextField), 'mal');
++    await tap(tester, 'Conectar');
++    expect(find.textContaining('no es correcto'), findsOneWidget);
++    expect(find.text('Conectar este hogar'), findsOneWidget);
++
++    server.problem = null;
++    await tap(tester, 'Conectar este hogar');
++    await tester.enterText(find.byType(TextField), ' bien ');
++    await tap(tester, 'Conectar');
++    expect(server.calls, ['connect mal', 'connect bien']);
++    expect(find.text('Lista sincronizada'), findsOneWidget);
++    expect(find.text('Conectar este hogar'), findsNothing);
++
++    await tap(tester, 'Sincronizar por internet');
++    expect(server.calls.last, 'sync');
++  });
++
++  testWidgets('says how it is going, and what to do', (tester) async {
++    for (final (state, text) in [
++      (const ServerState(ServerPhase.syncing), 'Sincronizando…'),
++      (const ServerState(ServerPhase.retrying), 'Se vuelve a intentar sola'),
++      (const ServerState(ServerPhase.refused, reason: 'clock'), 'La hora'),
++      (const ServerState(ServerPhase.refused, reason: 'protocol'), 'Actualizá'),
++      (
++        const ServerState(ServerPhase.refused, reason: 'too_many_products'),
++        'máximo de productos',
++      ),
++      (
++        const ServerState(ServerPhase.refused, reason: 'no_space'),
++        'máximo de espacio',
++      ),
++      (const ServerState(ServerPhase.refused, reason: 'home_full'), '20'),
++      (const ServerState(ServerPhase.refused, reason: 'new'), '(new)'),
++      (
++        const ServerState(ServerPhase.disconnected, reason: 'key'),
++        'Tu lista sigue acá',
++      ),
++      (
++        const ServerState(ServerPhase.disconnected, reason: 'invite_used'),
++        'ya no sirve',
++      ),
++      (
++        ServerState(
++          ServerPhase.synced,
++          lastSyncedAt: DateTime(2026, 1, 1, 9, 5),
++        ),
++        '9:05 AM',
++      ),
++    ]) {
++      await open(tester, state: state);
++      expect(find.textContaining(text), findsWidgets, reason: text);
++      expect(
++        find.text('Conectar este hogar'),
++        state.phase == ServerPhase.disconnected ? findsOneWidget : findsNothing,
++        reason: text,
++      );
++    }
++  });
++
++  testWidgets('an invite also lets into the server', (tester) async {
++    await open(tester, state: const ServerState(ServerPhase.synced));
++    final invite = await copyInvite(tester);
++    expect(
++      (invite.householdId, invite.secret, invite.serverCode),
++      ('home', _invite.secret, _code),
++    );
++  });
++
++  testWidgets('without a connection, it says what the invite is good for',
++      (tester) async {
++    final (_, server) =
++        await open(tester, state: const ServerState(ServerPhase.retrying));
++    server.problem = TimeoutException('x');
++    final invite = await copyInvite(tester);
++    expect((invite.householdId, invite.serverCode), ('home', null));
++    expect(find.textContaining('solo sirve'), findsOneWidget);
++  });
++
++  testWidgets('someone new joins the household and then the server',
++      (tester) async {
++    final (households, _) = await open(
++      tester,
++      household: null,
++      invitePayload: _invite.withServerCode(_code).toPayload(),
++    );
++    await tap(tester, 'Continuar');
++    await tester.enterText(find.widgetWithText(TextField, 'Nombre'), 'Beto');
++    await tap(tester, 'Continuar');
++    expect(households.calls, ['join household', 'join server $_code']);
++    expect(find.textContaining('ya se sincroniza'), findsOneWidget);
++  });
++
++  testWidgets('someone already in the household only joins the server',
++      (tester) async {
++    for (final (after, text) in [
++      (const ServerState(ServerPhase.synced), 'ya se sincroniza'),
++      (const ServerState(ServerPhase.retrying), 'cuando haya conexión'),
++      (
++        const ServerState(ServerPhase.disconnected, reason: 'invite_expired'),
++        'ya no sirve',
++      ),
++    ]) {
++      final (households, server) = await open(tester);
++      server.afterJoining = after;
++      await tap(tester, 'Sumar este teléfono');
++      await tap(tester, 'Pegar código de invitación');
++      await tester.enterText(
++        find.byType(TextField).last,
++        _invite.withServerCode(_code).toPayload(),
++      );
++      await tap(tester, 'Continuar');
++      expect(households.calls, ['join server $_code'], reason: text);
++      expect(find.textContaining(text), findsWidgets, reason: text);
++      expect(find.text('Unirte a este hogar'), findsNothing);
++    }
++
++    // An invite without a code, like the ones of older versions, does nothing.
++    final (households, _) =
++        await open(tester, invitePayload: _invite.toPayload());
++    expect(households.calls, isEmpty);
++  });
++}
+diff --git a/test/server_sync_test.dart b/test/server_sync_test.dart
+index a98b572..211409e 100644
+--- a/test/server_sync_test.dart
++++ b/test/server_sync_test.dart
+@@ -336,14 +336,12 @@ void main() {
+     expect(await ana.products, ['Leche', 'Pan']);
+   });
+ 
+-  test('syncs by itself: changes, a while later, and on coming back', () async {
++  test('changes go by themselves, and several go together', () async {
+     await connectBoth();
+-    const soon = Duration(milliseconds: 30);
+-
+-    // A change goes by itself, and several go together.
++    // Longer than it takes to write them, even on a busy computer.
+     ana.open(
+       const ServerSyncTimes(
+-        afterChange: soon,
++        afterChange: Duration(seconds: 1),
+         whileOpen: _never,
+         firstRetry: _never,
+       ),
+@@ -352,27 +350,47 @@ void main() {
+     ana.asked.clear();
+     await ana.add('Leche');
+     await ana.add('Pan');
++    expect(ana.asked, isEmpty);
+     await _until(() => ana.asked.contains('POST /sync'));
+-    await _until(() => ana.sync.state.phase == ServerPhase.synced);
+-    expect(ana.asked.where((path) => path == 'POST /sync'), hasLength(1));
++    await ana.sync.sync();
++    await beto.sync.sync();
++    expect(await beto.products, ['Leche', 'Pan']);
++  });
+ 
+-    // What the others do is found out by asking once in a while.
++  test('asks once in a while, except in the background', () async {
++    await connectBoth();
++    const soon = Duration(milliseconds: 30);
+     beto.open(const ServerSyncTimes(afterChange: _never, whileOpen: soon));
+     await beto.sync.refresh();
+-    expect(await beto.products, ['Leche', 'Pan']);
+     await ana.add('Sal');
++    await ana.sync.sync();
+     await _until(() async => (await beto.products).contains('Sal'));
+ 
+-    // In the background it rests.
+     setForeground(foreground: false);
+-    await _until(() => beto.sync.state.phase == ServerPhase.synced);
++    // The one that was halfway ends.
++    await beto.sync.sync();
+     final resting = beto.asked.length;
+-    await Future<void>.delayed(soon * 5);
++    await Future<void>.delayed(soon * 10);
+     expect(beto.asked, hasLength(resting));
+     setForeground(foreground: true);
+     await _until(() => beto.asked.length > resting);
+   });
+ 
++  test('joining again when it is already in changes nothing', () async {
++    await connectBoth();
++    final before = await beto.savedAboutServer;
++    final code = (await ana.sync.createInvite())!;
++    await beto.sync.join(code);
++    expect(beto.sync.state.phase, ServerPhase.synced);
++    expect(await beto.savedAboutServer, before);
++    // The code is still good for someone else.
++    final caro = await phone('caro');
++    await caro.households
++        .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
++    await caro.sync.join(code);
++    expect(caro.sync.state.phase, ServerPhase.synced);
++  });
++
+   test('tries again by itself, waiting longer each time', () async {
+     await connectBoth();
+     beto.online = false;

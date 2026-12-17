@@ -1,0 +1,243 @@
+diff --git a/server/README.md b/server/README.md
+index b04cce2..af2011c 100644
+--- a/server/README.md
++++ b/server/README.md
+@@ -14,7 +14,17 @@ dart test
+ dart run bin/server.dart
+ ```
+ 
+-Después, abrí <http://localhost:8080/health>: tiene que decir `{"ok":true}`.
++`dart test` no abre ningún servidor: llama a su código directamente. Para encender uno de
++verdad, preguntarle si está bien y pasar una lista entre dos teléfonos:
++
++```sh
++dart test -P real
++```
++
++Usa un puerto libre y una carpeta temporal, así que no toca nada tuyo. Son unos segundos,
++y por eso no corre con las demás.
++
++Para verlo a mano, abrí <http://localhost:8080/health>: tiene que decir `{"ok":true}`.
+ 
+ Para ver dos teléfonos de mentira que nunca se encuentran y terminan iguales:
+ 
+diff --git a/server/dart_test.yaml b/server/dart_test.yaml
+new file mode 100644
+index 0000000..9249163
+--- /dev/null
++++ b/server/dart_test.yaml
+@@ -0,0 +1,12 @@
++# `dart test` no corre las pruebas que encienden un servidor de verdad, porque tardan
++# más. Para correr solo esas:
++#   dart test -P real
++tags:
++  real:
++    skip: "Enciende un servidor de verdad. Se corre con: dart test -P real"
++    timeout: 2m
++
++presets:
++  real:
++    include_tags: real
++    run_skipped: true
+diff --git a/server/test/real_server_test.dart b/server/test/real_server_test.dart
+new file mode 100644
+index 0000000..f4d2fdd
+--- /dev/null
++++ b/server/test/real_server_test.dart
+@@ -0,0 +1,196 @@
++/// Starts the real program, as in `dart run bin/server.dart`, and talks to it over
++/// the network of this computer. The other tests call the server's code directly,
++/// so they can't notice if the program itself doesn't start, answer or stop.
++@Tags(['real'])
++library;
++
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:heladera_sync/heladera_sync.dart';
++import 'package:path/path.dart' as path;
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:test/test.dart';
++
++import 'pretend_phone.dart';
++
++const _setupCode = 'a-long-setup-code';
++const _home = '00000000-0000-4000-8000-000000000001';
++
++/// The program, running apart from the tests.
++class _Server {
++  _Server._(this._process, this.address, this._output);
++
++  /// On a free port, so it doesn't matter if another one is open.
++  static Future<_Server> start(
++    Directory data, {
++    String setupCode = _setupCode,
++  }) async {
++    final process = await Process.start(
++      _dart,
++      ['run', 'bin/server.dart'],
++      environment: {
++        'HELADERA_DATA': data.path,
++        'HELADERA_SETUP_CODE': setupCode,
++        'PORT': '0',
++      },
++    );
++    // Whatever happens in the test, it doesn't stay open.
++    addTearDown(() => process.kill(ProcessSignal.sigkill));
++    final output = StringBuffer();
++    final port = Completer<int>();
++    void read(String line) {
++      output.writeln(line);
++      final match = RegExp(r'Escuchando en el puerto (\d+)').firstMatch(line);
++      if (match != null) port.complete(int.parse(match.group(1)!));
++    }
++
++    for (final stream in [process.stdout, process.stderr]) {
++      stream
++          .transform(utf8.decoder)
++          .transform(const LineSplitter())
++          .listen(read);
++    }
++    unawaited(
++      process.exitCode.then((code) {
++        if (port.isCompleted) return;
++        port.completeError('The server ended with $code:\n$output');
++      }),
++    );
++    return _Server._(
++      process,
++      Uri.parse('http://127.0.0.1:${await port.future}'),
++      output,
++    );
++  }
++
++  /// The `dart` command. What runs the tests may be something else next to it.
++  static String get _dart {
++    final command = File(
++      path.join(
++        path.dirname(Platform.resolvedExecutable),
++        Platform.isWindows ? 'dart.exe' : 'dart',
++      ),
++    );
++    return command.existsSync() ? command.path : 'dart';
++  }
++
++  final Process _process;
++  final Uri address;
++  final StringBuffer _output;
++
++  String get output => '$_output';
++
++  /// Asks it to stop, like Ctrl+C, and returns how it ended.
++  Future<int> stop() {
++    _process.kill();
++    return _process.exitCode.timeout(
++      const Duration(seconds: 15),
++      onTimeout: () {
++        _process.kill(ProcessSignal.sigkill);
++        fail('The server did not stop:\n$output');
++      },
++    );
++  }
++}
++
++void main() {
++  late Directory folder;
++  late Directory data;
++  late HttpClient client;
++
++  setUpAll(sqfliteFfiInit);
++  setUp(() async {
++    folder = await Directory.systemTemp.createTemp('real-server-');
++    data = Directory('${folder.path}/data');
++    client = HttpClient();
++  });
++  tearDown(() async {
++    client.close(force: true);
++    await folder.delete(recursive: true);
++  });
++
++  Future<(int, String)> get(Uri address) async {
++    final response = await (await client.getUrl(address)).close();
++    return (response.statusCode, await utf8.decodeStream(response));
++  }
++
++  Future<PretendPhone> phone(Uri address, int number, String name) async {
++    final phone = await PretendPhone.inHome(
++      _home,
++      Directory('${folder.path}/$name$number'),
++      databaseFactoryFfi,
++      ServerSyncPeer.over(client, address),
++      memberId: '00000000-0000-4000-8000-00000000001$number',
++      name: name,
++    );
++    addTearDown(phone.database.database.close);
++    return phone;
++  }
++
++  test('starts, says that it is fine, and stops when asked', () async {
++    final server = await _Server.start(data);
++    expect(
++      await get(server.address.resolve('/health')),
++      (200, '{"ok":true}'),
++    );
++    expect((await get(server.address.resolve('/other'))).$1, 404);
++    expect(await server.stop(), 0, reason: server.output);
++  });
++
++  test('does not start with a setup code that is easy to guess', () async {
++    await expectLater(
++      _Server.start(data, setupCode: 'short'),
++      throwsA(contains('al menos 16 caracteres')),
++    );
++  });
++
++  test('two phones share a list, and it is still there after restarting',
++      () async {
++    final server = await _Server.start(data);
++    final ana = await phone(server.address, 1, 'Ana');
++    final beto = await phone(server.address, 2, 'Beto');
++    await ana.createHome(_setupCode);
++    await beto.accept(await ana.invite());
++    await beto.sync();
++    await ana.sync();
++
++    // Beto hears at once that Ana did something.
++    final heard = Completer<void>();
++    final listening =
++        beto.peer.news(ServerSyncPeer.openOver(client, server.address)).listen(
++      (changed) {
++        if (changed && !heard.isCompleted) heard.complete();
++      },
++      onError: (_) {},
++    );
++    await ana.save(
++      'milk',
++      'Leche',
++      at: 1,
++      drawing: utf8.encode('<svg>leche</svg>'),
++    );
++    await ana.sync();
++    await heard.future.timeout(const Duration(seconds: 10));
++    await beto.sync();
++    expect(await beto.products, {'Leche': (null, '<svg>leche</svg>')});
++
++    // It stops well even with a phone listening.
++    expect(await server.stop(), 0, reason: server.output);
++    await listening.cancel();
++
++    final again = await _Server.start(data);
++    final caro = await phone(again.address, 3, 'Caro');
++    // Ana's key still opens the door.
++    final code = await ServerSyncPeer(
++      send: ServerSyncPeer.over(client, again.address),
++      key: ana.key,
++    ).createInvite();
++    await caro.accept(code);
++    await caro.sync();
++    expect(await caro.products, {'Leche': (null, '<svg>leche</svg>')});
++    expect(await again.stop(), 0, reason: again.output);
++    expect(again.output, isNot(contains('Leche')));
++  });
++}

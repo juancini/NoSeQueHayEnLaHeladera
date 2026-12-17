@@ -35,6 +35,41 @@ class ServerSyncPeer implements SyncPeer {
     return id;
   }
 
+  /// Takes a household to the server. [setupCode] is the one of whoever runs it.
+  ///
+  /// This and [acceptInvite] can be asked again with the same key when the answer
+  /// gets lost.
+  Future<void> createHome({
+    required String homeId,
+    required String memberId,
+    required String setupCode,
+  }) =>
+      _ask(
+        'POST',
+        '/homes',
+        {'home_id': homeId, 'member_id': memberId, 'key': _key},
+        {'x-setup-code': setupCode},
+      );
+
+  /// A code that lets one more phone in.
+  Future<String> createInvite() async {
+    final code = (await _ask('POST', '/invites'))['code'];
+    if (code is! String || code.isEmpty) {
+      throw const FormatException('La respuesta del servidor no es válida');
+    }
+    return code;
+  }
+
+  Future<void> acceptInvite({
+    required String code,
+    required String memberId,
+  }) =>
+      _ask(
+        'POST',
+        '/invites/accept',
+        {'code': code, 'member_id': memberId, 'key': _key},
+      );
+
   @override
   Future<Map<String, Object?>> negotiate(Map<String, Object?> request) =>
       _ask('POST', '/sync/manifest', request);
@@ -55,6 +90,7 @@ class ServerSyncPeer implements SyncPeer {
     String method,
     String path, [
     Map<String, Object?>? data,
+    Map<String, String> headers = const {},
   ]) async {
     final answer = jsonDecode(
       utf8.decode(
@@ -62,6 +98,7 @@ class ServerSyncPeer implements SyncPeer {
           method,
           path,
           data == null ? const [] : utf8.encode(jsonEncode(data)),
+          headers,
         ),
       ),
     );
@@ -74,8 +111,9 @@ class ServerSyncPeer implements SyncPeer {
   Future<Uint8List> _request(
     String method,
     String path,
-    List<int> body,
-  ) async {
+    List<int> body, [
+    Map<String, String> headers = const {},
+  ]) async {
     final answer = await _send(
       method,
       path,
@@ -83,6 +121,7 @@ class ServerSyncPeer implements SyncPeer {
         HttpHeaders.authorizationHeader: 'Bearer $_key',
         'x-protocol': '$syncProtocolVersion',
         'x-time': '${DateTime.now().millisecondsSinceEpoch}',
+        ...headers,
       },
       body: body,
     );

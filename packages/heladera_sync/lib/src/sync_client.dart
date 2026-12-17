@@ -44,16 +44,20 @@ class SyncClient {
   final SyncStore _store;
   final DrawingStore _images;
 
+  /// Syncs [householdId], or the household of this device.
+  ///
   /// Stops without saving anything else when [isCurrent] stops being true.
   Future<void> syncWith(
     SyncPeer peer, {
     String address = '',
+    String? householdId,
     required bool Function() isCurrent,
   }) async {
+    final household = householdId ?? await _store.householdId;
     final peerId = await peer.identify();
     var more = true;
     while (more && isCurrent()) {
-      more = await _syncPart(peer, peerId, address, isCurrent);
+      more = await _syncPart(peer, peerId, address, household, isCurrent);
     }
   }
 
@@ -62,12 +66,14 @@ class SyncClient {
     SyncPeer peer,
     String peerId,
     String address,
+    String? householdId,
     bool Function() isCurrent,
   ) async {
     final request = await _store.requestFor(
       address,
       peerId: peerId,
       maxRows: partRows,
+      householdId: householdId,
     );
     final available = await _store.availableImageHashes();
     final outgoing = SyncImageNegotiation.withoutMissingImages(
@@ -136,6 +142,7 @@ class SyncClient {
       peerAddress: address,
       response: response,
       sentThrough: request['cursor']! as int,
+      householdId: householdId,
     );
     return request['more'] == true || manifest['more'] == true;
   }

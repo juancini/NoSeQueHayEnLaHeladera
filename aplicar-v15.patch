@@ -1,0 +1,1780 @@
+diff --git a/README.md b/README.md
+index 715568c..cc10a12 100644
+--- a/README.md
++++ b/README.md
+@@ -52,6 +52,7 @@ repositorios Dart locales, nunca mediante HTTP.
+ - Recordatorios locales configurables por días y hora; avisan solo cuando hay
+   productos faltantes y sus ajustes no se sincronizan entre teléfonos.
+ - Creación de hogar e invitación/unión mediante QR con secreto aleatorio de 32 bytes.
++- Las personas del hogar, cada una con un dibujo propio hecho como los stickers.
+ - Sincronización bidireccional HTTP autenticada con HMAC-SHA256 sobre la red local;
+   descubrimiento automático de teléfonos del mismo hogar y sincronización mientras
+   ambas apps están activas en la misma red local. Arranca sola al abrir la app y
+diff --git a/design.md b/design.md
+index a6bfc07..f578dae 100644
+--- a/design.md
++++ b/design.md
+@@ -55,7 +55,12 @@ An app that remembers for you what needs to be bought for the house!
+   `CafeButton` has an edge below and sinks when pressed; the chosen filter stays
+   down.
+ - **Tu hogar** has the same sign, and a card (`CafePanel`) for each topic: people,
+-  sync and reminders. Dialogs, menus and forms get their outlines from the theme.
++  sync and reminders. **Personas** shows everyone in the household, starting with the
++  person of the phone, with a drawing each makes of themselves in the sticker editor,
++  or their initial. Tapping someone else offers to take them off the list, for those
++  who left: each phone that joins is a new person, and nobody tells when one leaves.
++  It doesn't disconnect a phone. If it is still in the household, it puts itself back
++  on the list the next time it syncs. Dialogs, menus and forms get their outlines from the theme.
+ - The name of the app is on a sign, with the household's on a tag. **Acomodar**,
+   **Agregar** and **Hogar** are on a bar at the bottom, outside the board, which
+   shows the instructions and **Listo** while arranging.
+@@ -211,8 +216,10 @@ CREATE TABLE member (
+   household_id  TEXT NOT NULL REFERENCES household(id),
+   name          TEXT NOT NULL,
+   updated_at    INTEGER NOT NULL,
+-  deleted_at    INTEGER,
+-  seq           INTEGER NOT NULL            -- local sync sequence, see §5
++  deleted_at    INTEGER,                    -- taken off the list of people
++  seq           INTEGER NOT NULL,           -- local sync sequence, see §5
++  image_src     TEXT,                       -- their own drawing, like a product's
++  image_updated_at INTEGER
+ );
+  
+ CREATE TABLE product (
+@@ -280,7 +287,9 @@ Schema version 2 adds nullable `product.image_src`; version 1 installs are
+ migrated in place. Schema version 4 adds nullable `product.image_updated_at`.
+ Version 5 adds the local `sticker_placement` table. Version 6 adds `list` and
+ `product.list_id`, and moves the household's products to its first list and any
+-others to a private one.
++others to a private one. Version 7 adds the drawings of people, and forgets how far
++each sync got: the previous version ignored the ones it received, so syncing from
++zero, once, brings them.
+ Sticker files live under the app documents directory in `drawings/`, named by
+ their SHA-256: SVG for stickers, PNG for drawings made by earlier versions.
+ Product rows store only the relative path.
+@@ -299,6 +308,7 @@ erDiagram
+     text id PK
+     text household_id FK
+     text name
++    text image_src
+   }
+   LIST {
+     text id PK
+@@ -357,7 +367,7 @@ Merging is per row, when an incoming row `r` meets a local row `l` with the same
+ | `name`, `lasts_days`, `deleted_at` | take the whole group from the row with the greater `updated_at`; tie-break by the greater `member_id` of the last writer |
+ | whole `list` row | take it from the row with the greater `updated_at`; tie-break by the greater `last_writer_member_id` |
+ | `product.list_id` | never changes |
+-| `image_src`, `image_updated_at` | take both from the row with the greater `image_updated_at` (NULL counts as 0); tie-break by the greater `image_src`. A row without an image never replaces one that has it |
++| `image_src`, `image_updated_at`, of products and people | take both from the row with the greater `image_updated_at` (NULL counts as 0); tie-break by the greater `image_src`. A row without an image never replaces one that has it |
+  
+ Consequences:
+  
+@@ -563,6 +573,8 @@ takes less than 1 KB.
+   answer), each with its own negotiation. If the connection drops, the parts that arrived
+   stay. Lists never wait for their turn, since a product is refused without its list.
+ - Older versions don't know these fields and still sync, just not as small.
++- **Drawings of people** are only offered to who says `member_images`. An older version
++  would take one for a mistake and stop the sync.
+ 
+ **A cursor only moves when the other side confirmed it.** An answer can get lost, so
+ having sent something is not enough: `since`, in the next question, says how far the
+diff --git a/lib/features/groceries/data/repositories/sqlite_grocery_repository.dart b/lib/features/groceries/data/repositories/sqlite_grocery_repository.dart
+index ffb1edc..801d360 100644
+--- a/lib/features/groceries/data/repositories/sqlite_grocery_repository.dart
++++ b/lib/features/groceries/data/repositories/sqlite_grocery_repository.dart
+@@ -198,14 +198,9 @@ class SqliteGroceryRepository implements GroceryRepository {
+ 
+   Future<void> _deleteImageIfUnused(String? imageSrc) async {
+     if (imageSrc == null) return;
+-    final references = await _appDatabase.database.query(
+-      'product',
+-      columns: ['id'],
+-      where: 'image_src = ? AND deleted_at IS NULL',
+-      whereArgs: [imageSrc],
+-      limit: 1,
+-    );
+-    if (references.isEmpty) await _imageStorage.delete(imageSrc);
++    if (!await _appDatabase.isDrawingUsed(imageSrc)) {
++      await _imageStorage.delete(imageSrc);
++    }
+   }
+ 
+   Future<void> _writeProduct(
+diff --git a/lib/features/groceries/presentation/pages/draw_product_image_page.dart b/lib/features/groceries/presentation/pages/draw_product_image_page.dart
+index e8c69de..891eee2 100644
+--- a/lib/features/groceries/presentation/pages/draw_product_image_page.dart
++++ b/lib/features/groceries/presentation/pages/draw_product_image_page.dart
+@@ -2,7 +2,9 @@ import 'dart:typed_data';
+ 
+ import 'package:flutter/gestures.dart';
+ import 'package:flutter/material.dart';
++import 'package:heladera_sync/heladera_sync.dart';
+ 
++import '../../data/drawing_image_storage.dart';
+ import '../../data/sticker_svg.dart';
+ import '../../domain/entities/sticker_drawing.dart';
+ import '../widgets/sticker_effect_picker.dart';
+@@ -11,9 +13,44 @@ import '../widgets/sticker_painter.dart';
+ 
+ enum _Tool { fill, line, eraser }
+ 
++/// Opens the page to draw a sticker. Returns its SVG, or null if it was left as it
++/// was.
++Future<Uint8List?> showStickerEditor(
++  BuildContext context, {
++  required String title,
++  required StickerDrawing drawing,
++}) =>
++    Navigator.of(context).push<Uint8List>(
++      MaterialPageRoute(
++        builder: (_) =>
++            DrawProductImagePage(title: title, initialDrawing: drawing),
++      ),
++    );
++
++/// The shapes of the sticker saved as [imageSrc], or a blank drawing when there is
++/// none that can be edited, as with old PNG drawings.
++Future<StickerDrawing> loadEditableDrawing(
++  DrawingImageStorage storage,
++  String? imageSrc,
++) async {
++  final bytes = await storage.read(imageSrc);
++  if (bytes == null || !DrawingStore.isSvg(bytes)) return StickerDrawing.empty;
++  try {
++    return StickerSvg.decode(bytes);
++  } on FormatException {
++    return StickerDrawing.empty;
++  }
++}
++
+ /// Lets the user draw a sticker and pops with its SVG, or null if skipped.
+ class DrawProductImagePage extends StatefulWidget {
+-  const DrawProductImagePage({this.initialDrawing, super.key});
++  const DrawProductImagePage({
++    this.title = 'Dibujar producto',
++    this.initialDrawing,
++    super.key,
++  });
++
++  final String title;
+ 
+   /// Sticker to keep working on. When null the canvas starts blank.
+   final StickerDrawing? initialDrawing;
+@@ -157,7 +194,7 @@ class _DrawProductImagePageState extends State<DrawProductImagePage> {
+   @override
+   Widget build(BuildContext context) => Scaffold(
+         appBar: AppBar(
+-          title: const Text('Dibujar producto'),
++          title: Text(widget.title),
+           actions: [
+             TextButton(
+               onPressed: () => Navigator.of(context).pop<Uint8List?>(null),
+diff --git a/lib/features/groceries/presentation/widgets/product_tile.dart b/lib/features/groceries/presentation/widgets/product_tile.dart
+index cb22921..55d181c 100644
+--- a/lib/features/groceries/presentation/widgets/product_tile.dart
++++ b/lib/features/groceries/presentation/widgets/product_tile.dart
+@@ -1,12 +1,8 @@
+-import 'dart:typed_data';
+-
+ import 'package:flutter/material.dart';
+ import 'package:flutter/rendering.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+-import 'package:heladera_sync/heladera_sync.dart';
+ 
+ import '../../data/drawing_image_storage.dart';
+-import '../../data/sticker_svg.dart';
+ import '../../domain/entities/product.dart';
+ import '../../domain/entities/sticker_drawing.dart';
+ import '../../domain/repositories/grocery_repository.dart';
+@@ -263,12 +259,13 @@ class ProductTile extends ConsumerWidget {
+           );
+           break;
+         case 'editSticker':
+-          final drawing = await _editableDrawing(imageStorage);
++          final drawing =
++              await loadEditableDrawing(imageStorage, product.imageSrc);
+           if (!context.mounted) return;
+-          final sticker = await Navigator.of(context).push<Uint8List>(
+-            MaterialPageRoute(
+-              builder: (_) => DrawProductImagePage(initialDrawing: drawing),
+-            ),
++          final sticker = await showStickerEditor(
++            context,
++            title: 'Dibujar producto',
++            drawing: drawing,
+           );
+           if (sticker != null) {
+             await repository.updateSticker(product.id, sticker);
+@@ -290,20 +287,6 @@ class ProductTile extends ConsumerWidget {
+     }
+   }
+ 
+-  /// The current sticker's shapes, or a blank drawing when there is none that
+-  /// can be edited, as with old PNG drawings.
+-  Future<StickerDrawing> _editableDrawing(DrawingImageStorage storage) async {
+-    final bytes = await storage.read(product.imageSrc);
+-    if (bytes == null || !DrawingStore.isSvg(bytes)) {
+-      return StickerDrawing.empty;
+-    }
+-    try {
+-      return StickerSvg.decode(bytes);
+-    } on FormatException {
+-      return StickerDrawing.empty;
+-    }
+-  }
+-
+   Widget _placeholder(ThemeData theme, double side) => Icon(
+         product.needsBuying
+             ? Icons.shopping_basket_outlined
+diff --git a/lib/features/household/data/repositories/sqlite_household_repository.dart b/lib/features/household/data/repositories/sqlite_household_repository.dart
+index 87639ee..3153c59 100644
+--- a/lib/features/household/data/repositories/sqlite_household_repository.dart
++++ b/lib/features/household/data/repositories/sqlite_household_repository.dart
+@@ -1,20 +1,27 @@
++import 'dart:async';
+ import 'dart:convert';
+ import 'dart:math';
++import 'dart:typed_data';
+ 
+ import 'package:heladera_sync/heladera_sync.dart';
+ import 'package:sqflite/sqflite.dart';
+ import 'package:uuid/uuid.dart';
+ 
+ import '../../../../core/database/app_database.dart';
++import '../../../groceries/data/drawing_image_storage.dart';
+ import '../../domain/entities/household.dart';
+ import '../../domain/entities/household_invite.dart';
+ import '../../domain/entities/member.dart';
+ import '../../domain/repositories/household_repository.dart';
+ 
+ class SqliteHouseholdRepository implements HouseholdRepository {
+-  SqliteHouseholdRepository(this._appDatabase);
++  SqliteHouseholdRepository(
++    this._appDatabase, {
++    DrawingImageStorage? imageStorage,
++  }) : _imageStorage = imageStorage ?? DrawingImageStorage();
+ 
+   final AppDatabase _appDatabase;
++  final DrawingImageStorage _imageStorage;
+   static const _uuid = Uuid();
+ 
+   @override
+@@ -162,19 +169,104 @@ class SqliteHouseholdRepository implements HouseholdRepository {
+   }
+ 
+   @override
+-  Stream<List<Member>> watchMembers() async* {
+-    yield await _loadMembers();
+-    await for (final _ in _appDatabase.changes) {
+-      yield await _loadMembers();
++  Stream<List<Member>> watchMembers() {
++    late StreamController<List<Member>> controller;
++    StreamSubscription<void>? changes;
++
++    Future<void> refresh() async {
++      try {
++        final members = await _loadMembers();
++        if (!controller.isClosed) controller.add(members);
++      } catch (error, stackTrace) {
++        if (!controller.isClosed) controller.addError(error, stackTrace);
++      }
+     }
++
++    controller = StreamController<List<Member>>(
++      onListen: () {
++        changes = _appDatabase.changes.listen((_) => unawaited(refresh()));
++        unawaited(refresh());
++      },
++      onCancel: () => changes?.cancel(),
++    );
++    return controller.stream;
+   }
+ 
+   Future<List<Member>> _loadMembers() async {
++    final myId = await _appDatabase.readLocalState('member_id');
+     final rows = await _appDatabase.database.query(
+       'member',
+       where: 'deleted_at IS NULL',
+-      orderBy: 'name COLLATE NOCASE ASC',
++      orderBy: 'name COLLATE NOCASE ASC, id ASC',
+     );
+-    return rows.map(Member.fromMap).toList();
++    final members = [for (final row in rows) Member.fromMap(row, myId: myId)];
++    return [
++      ...members.where((member) => member.isMe),
++      ...members.where((member) => !member.isMe),
++    ];
++  }
++
++  @override
++  Future<void> updateMyDrawing(Uint8List stickerSvg) async {
++    final myId = await _appDatabase.readLocalState('member_id');
++    final imageSrc = await _imageStorage.save(stickerSvg);
++    String? previous;
++    await _appDatabase.database.transaction((transaction) async {
++      final rows = await transaction
++          .query('member', where: 'id = ?', whereArgs: [myId], limit: 1);
++      if (rows.isEmpty) throw StateError('Primero tenés que crear un hogar');
++      previous = rows.first['image_src'] as String?;
++      if (previous == imageSrc) return;
++      await transaction.update(
++        'member',
++        {
++          'image_src': imageSrc,
++          'image_updated_at': _after(rows.first['image_updated_at'] as int?),
++          'seq': await _appDatabase.nextSequence(transaction),
++        },
++        where: 'id = ?',
++        whereArgs: [myId],
++      );
++    });
++    if (previous == imageSrc) return;
++    _appDatabase.notifyChanged();
++    await _deleteIfUnused(previous);
+   }
++
++  @override
++  Future<void> removeMember(String id) async {
++    if (id == await _appDatabase.readLocalState('member_id')) {
++      throw ArgumentError.value(id, 'id', 'No podés quitarte a vos');
++    }
++    String? drawing;
++    await _appDatabase.database.transaction((transaction) async {
++      final rows = await transaction
++          .query('member', where: 'id = ?', whereArgs: [id], limit: 1);
++      if (rows.isEmpty) throw StateError('No existe esa persona');
++      drawing = rows.first['image_src'] as String?;
++      final now = _after(rows.first['updated_at'] as int?);
++      await transaction.update(
++        'member',
++        {
++          'deleted_at': now,
++          'updated_at': now,
++          'seq': await _appDatabase.nextSequence(transaction),
++        },
++        where: 'id = ?',
++        whereArgs: [id],
++      );
++    });
++    _appDatabase.notifyChanged();
++    await _deleteIfUnused(drawing);
++  }
++
++  Future<void> _deleteIfUnused(String? drawing) async {
++    if (drawing != null && !await _appDatabase.isDrawingUsed(drawing)) {
++      await _imageStorage.delete(drawing);
++    }
++  }
++
++  /// Now, or right after [previous] if it comes from a phone that is ahead.
++  int _after(int? previous) =>
++      max(DateTime.now().toUtc().millisecondsSinceEpoch, (previous ?? 0) + 1);
+ }
+diff --git a/lib/features/household/domain/entities/member.dart b/lib/features/household/domain/entities/member.dart
+index 2e74d1e..6de3700 100644
+--- a/lib/features/household/domain/entities/member.dart
++++ b/lib/features/household/domain/entities/member.dart
+@@ -1,26 +1,25 @@
+ class Member {
+   const Member({
+     required this.id,
+-    required this.householdId,
+     required this.name,
+-    required this.updatedAt,
+-    required this.sequence,
+-    this.deletedAt,
++    this.imageSrc,
++    this.isMe = false,
+   });
+ 
+-  final String id;
+-  final String householdId;
+-  final String name;
+-  final int updatedAt;
+-  final int sequence;
+-  final int? deletedAt;
+-
+-  factory Member.fromMap(Map<String, Object?> row) => Member(
++  factory Member.fromMap(Map<String, Object?> row, {required String? myId}) =>
++      Member(
+         id: row['id']! as String,
+-        householdId: row['household_id']! as String,
+         name: row['name']! as String,
+-        updatedAt: row['updated_at']! as int,
+-        deletedAt: row['deleted_at'] as int?,
+-        sequence: row['seq']! as int,
++        imageSrc: row['image_src'] as String?,
++        isMe: row['id'] == myId,
+       );
++
++  final String id;
++  final String name;
++
++  /// Their own drawing, made like the stickers of the products.
++  final String? imageSrc;
++
++  /// Whether it is the person of this phone.
++  final bool isMe;
+ }
+diff --git a/lib/features/household/domain/repositories/household_repository.dart b/lib/features/household/domain/repositories/household_repository.dart
+index 233d302..8a36a3e 100644
+--- a/lib/features/household/domain/repositories/household_repository.dart
++++ b/lib/features/household/domain/repositories/household_repository.dart
+@@ -1,3 +1,5 @@
++import 'dart:typed_data';
++
+ import '../entities/household.dart';
+ import '../entities/member.dart';
+ 
+@@ -6,5 +8,14 @@ abstract interface class HouseholdRepository {
+   Future<Household?> current();
+   Future<String> inviteQrPayload();
+   Future<void> joinFromQr(String payload, String myName);
++
++  /// The people of the household, starting with the one of this phone.
+   Stream<List<Member>> watchMembers();
++
++  /// Changes the drawing of the person of this phone.
++  Future<void> updateMyDrawing(Uint8List stickerSvg);
++
++  /// Takes someone who is no longer in the household off the list, for everyone.
++  /// It doesn't disconnect their phone: if it is still in, they come back.
++  Future<void> removeMember(String id);
+ }
+diff --git a/lib/features/household/presentation/pages/household_page.dart b/lib/features/household/presentation/pages/household_page.dart
+index 57cc452..0fdbfc8 100644
+--- a/lib/features/household/presentation/pages/household_page.dart
++++ b/lib/features/household/presentation/pages/household_page.dart
+@@ -20,6 +20,7 @@ import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
+ import '../../domain/entities/household_invite.dart';
+ import '../providers/household_providers.dart';
+ import '../widgets/paste_invite_dialog.dart';
++import '../widgets/people_section.dart';
+ import '../widgets/qr_scanner_page.dart';
+ 
+ class HouseholdPage extends ConsumerStatefulWidget {
+@@ -392,7 +393,9 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+                       if (current == null)
+                         _buildWelcome()
+                       else ...[
+-                        _buildInvite(),
++                        PeopleSection(
++                          onInvite: () => _showInvite(context, ref),
++                        ),
+                         const SizedBox(height: 14),
+                         if (ref.watch(serverSyncProvider)
+                             case final server?) ...[
+@@ -448,21 +451,6 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
+         ],
+       );
+ 
+-  Widget _buildInvite() => CafePanel(
+-        icon: Icons.group,
+-        title: 'Personas',
+-        children: [
+-          const Text('Sumá a alguien mostrándole un código QR.'),
+-          const SizedBox(height: 12),
+-          CafeButton(
+-            icon: Icons.qr_code_2,
+-            label: 'Invitar a alguien',
+-            color: CafeButtonColor.leaf,
+-            onPressed: () => _showInvite(context, ref),
+-          ),
+-        ],
+-      );
+-
+   Widget _buildSync() {
+     final state = ref.watch(syncStateProvider).when(
+           data: (state) => state,
+diff --git a/lib/features/household/presentation/providers/household_providers.dart b/lib/features/household/presentation/providers/household_providers.dart
+index 66d3a53..6b3cac2 100644
+--- a/lib/features/household/presentation/providers/household_providers.dart
++++ b/lib/features/household/presentation/providers/household_providers.dart
+@@ -1,14 +1,23 @@
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ 
+ import '../../../../core/database/app_database.dart';
++import '../../../groceries/presentation/providers/grocery_providers.dart';
+ import '../../data/repositories/sqlite_household_repository.dart';
+ import '../../domain/entities/household.dart';
++import '../../domain/entities/member.dart';
+ import '../../domain/repositories/household_repository.dart';
+ 
+ final householdRepositoryProvider = Provider<HouseholdRepository>(
+-  (ref) => SqliteHouseholdRepository(ref.watch(appDatabaseProvider)),
++  (ref) => SqliteHouseholdRepository(
++    ref.watch(appDatabaseProvider),
++    imageStorage: ref.watch(drawingImageStorageProvider),
++  ),
+ );
+ 
+ final currentHouseholdProvider = FutureProvider<Household?>(
+   (ref) => ref.watch(householdRepositoryProvider).current(),
+ );
++
++final membersProvider = StreamProvider<List<Member>>(
++  (ref) => ref.watch(householdRepositoryProvider).watchMembers(),
++);
+diff --git a/lib/features/household/presentation/widgets/member_avatar.dart b/lib/features/household/presentation/widgets/member_avatar.dart
+new file mode 100644
+index 0000000..4f977b0
+--- /dev/null
++++ b/lib/features/household/presentation/widgets/member_avatar.dart
+@@ -0,0 +1,108 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../../../../core/theme/cafe_theme.dart';
++import '../../../groceries/domain/sticker_board_layout.dart';
++import '../../../groceries/presentation/widgets/sticker_shine.dart';
++import '../../../groceries/presentation/widgets/sticker_view.dart';
++import '../../../lists/domain/entities/shopping_list.dart';
++import '../../../lists/presentation/widgets/list_color_picker.dart';
++import '../../domain/entities/member.dart';
++
++/// Someone's drawing, or their initial until they make one.
++class MemberAvatar extends StatelessWidget {
++  const MemberAvatar({required this.member, required this.size, super.key});
++
++  final Member member;
++  final double size;
++
++  /// Always the same for each person, on every phone.
++  Color get _color {
++    const colors = ListColor.values;
++    final sum = member.id.codeUnits.fold(0, (sum, unit) => sum + unit);
++    return colors[sum % colors.length].paper;
++  }
++
++  @override
++  Widget build(BuildContext context) => Container(
++        width: size,
++        height: size,
++        alignment: Alignment.center,
++        padding: EdgeInsets.all(size * 0.08),
++        decoration: BoxDecoration(
++          color: _color,
++          shape: BoxShape.circle,
++          border: Border.all(color: CafeColors.coffee, width: 2.5),
++        ),
++        child: _ShinySticker(
++          imageSrc: member.imageSrc,
++          seed: member.id.hashCode,
++          placeholder: FittedBox(
++            child: Text(
++              member.name.characters.first.toUpperCase(),
++              style: TextStyle(
++                fontSize: size * 0.45,
++                fontWeight: FontWeight.bold,
++                color: CafeColors.coffee,
++              ),
++            ),
++          ),
++        ),
++      );
++}
++
++/// A sticker with the glitter and shine it was made with, as on the board but
++/// still.
++class _ShinySticker extends ConsumerWidget {
++  const _ShinySticker({
++    required this.imageSrc,
++    required this.placeholder,
++    required this.seed,
++  });
++
++  /// Side of a sticker on the board, in board units.
++  static const _boardSize = StickerBoardLayout.stickerSize;
++
++  final String? imageSrc;
++  final Widget placeholder;
++  final int seed;
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final sticker = StickerView(imageSrc: imageSrc, placeholder: placeholder);
++    final source = imageSrc;
++    if (source == null) return sticker;
++    T? valueOf<T>(AsyncValue<T> value) => value.when(
++          data: (value) => value,
++          loading: () => null,
++          error: (_, __) => null,
++        );
++    final program = valueOf(ref.watch(stickerShineProgramProvider));
++    final artwork = valueOf(ref.watch(stickerArtworkProvider(source)));
++    final surface = valueOf(ref.watch(stickerSurfaceProvider(source)));
++    if (program == null ||
++        artwork == null ||
++        surface == null ||
++        artwork.effects.isEmpty) {
++      return sticker;
++    }
++    return LayoutBuilder(
++      builder: (context, constraints) => Stack(
++        fit: StackFit.expand,
++        children: [
++          sticker,
++          StickerShine(
++            program: program,
++            surface: surface,
++            effects: artwork.effects,
++            angle: 0,
++            position: Offset.zero,
++            unit: constraints.biggest.shortestSide / _boardSize,
++            glare: 0,
++            seed: seed,
++          ),
++        ],
++      ),
++    );
++  }
++}
+diff --git a/lib/features/household/presentation/widgets/people_section.dart b/lib/features/household/presentation/widgets/people_section.dart
+new file mode 100644
+index 0000000..bd26663
+--- /dev/null
++++ b/lib/features/household/presentation/widgets/people_section.dart
+@@ -0,0 +1,189 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++
++import '../../../../core/theme/cafe_theme.dart';
++import '../../../../core/widgets/cafe_button.dart';
++import '../../../../core/widgets/cafe_panel.dart';
++import '../../../groceries/presentation/pages/draw_product_image_page.dart';
++import '../../../groceries/presentation/providers/grocery_providers.dart';
++import '../../domain/entities/member.dart';
++import '../providers/household_providers.dart';
++import 'member_avatar.dart';
++
++/// Who is in the household, each with their own drawing.
++class PeopleSection extends ConsumerWidget {
++  const PeopleSection({required this.onInvite, super.key});
++
++  final VoidCallback onInvite;
++
++  Future<void> _drawMe(BuildContext context, WidgetRef ref, Member me) async {
++    await _change(context, () async {
++      final drawing = await loadEditableDrawing(
++        ref.read(drawingImageStorageProvider),
++        me.imageSrc,
++      );
++      if (!context.mounted) return;
++      final svg = await showStickerEditor(
++        context,
++        title: 'Tu dibujo',
++        drawing: drawing,
++      );
++      if (svg == null) return;
++      await ref.read(householdRepositoryProvider).updateMyDrawing(svg);
++    });
++  }
++
++  Future<void> _offerToRemove(
++    BuildContext context,
++    WidgetRef ref,
++    Member member,
++  ) async {
++    final confirmed = await showDialog<bool>(
++      context: context,
++      builder: (context) => AlertDialog(
++        title: Text(member.name),
++        scrollable: true,
++        content: const Text(
++          '¿Ya no está en el hogar? Podés quitar a esta persona de la lista, '
++          'para todos.\n\nNo desconecta su teléfono: si sigue en el hogar, '
++          'vuelve a aparecer.',
++        ),
++        actions: [
++          TextButton(
++            onPressed: () => Navigator.of(context).pop(false),
++            child: const Text('Cerrar'),
++          ),
++          TextButton(
++            onPressed: () => Navigator.of(context).pop(true),
++            child: const Text('Quitar de la lista'),
++          ),
++        ],
++      ),
++    );
++    if (confirmed != true || !context.mounted) return;
++    await _change(
++      context,
++      () => ref.read(householdRepositoryProvider).removeMember(member.id),
++    );
++  }
++
++  Future<void> _change(
++    BuildContext context,
++    Future<void> Function() change,
++  ) async {
++    try {
++      await change();
++    } catch (error) {
++      if (!context.mounted) return;
++      ScaffoldMessenger.of(context).showSnackBar(
++        SnackBar(content: Text('No se pudo guardar el cambio: $error')),
++      );
++    }
++  }
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final members = ref.watch(membersProvider).when(
++          data: (members) => members,
++          loading: () => const <Member>[],
++          error: (_, __) => const <Member>[],
++        );
++    final needsDrawing =
++        members.any((member) => member.isMe && member.imageSrc == null);
++    return CafePanel(
++      icon: Icons.group,
++      title: 'Personas',
++      children: [
++        if (members.isNotEmpty) ...[
++          Wrap(
++            spacing: 6,
++            runSpacing: 10,
++            children: [
++              for (final member in members)
++                _Person(
++                  member: member,
++                  onTap: () => member.isMe
++                      ? _drawMe(context, ref, member)
++                      : _offerToRemove(context, ref, member),
++                ),
++            ],
++          ),
++          const SizedBox(height: 12),
++        ],
++        Text(
++          needsDrawing
++              ? 'Tocá tu nombre para dibujarte. Para sumar a alguien, mostrale '
++                  'un código QR.'
++              : 'Sumá a alguien mostrándole un código QR.',
++        ),
++        const SizedBox(height: 12),
++        CafeButton(
++          icon: Icons.qr_code_2,
++          label: 'Invitar a alguien',
++          color: CafeButtonColor.leaf,
++          onPressed: onInvite,
++        ),
++      ],
++    );
++  }
++}
++
++class _Person extends StatelessWidget {
++  const _Person({required this.member, required this.onTap});
++
++  static const _width = 78.0;
++
++  final Member member;
++  final VoidCallback onTap;
++
++  @override
++  Widget build(BuildContext context) {
++    final theme = Theme.of(context);
++    return Semantics(
++      button: true,
++      label: member.isMe ? '${member.name}, vos. Cambiar tu dibujo' : null,
++      excludeSemantics: member.isMe,
++      child: InkWell(
++        onTap: onTap,
++        borderRadius: BorderRadius.circular(14),
++        child: SizedBox(
++          width: _width,
++          child: Column(
++            children: [
++              Stack(
++                clipBehavior: Clip.none,
++                children: [
++                  MemberAvatar(member: member, size: 64),
++                  if (member.isMe)
++                    Positioned(
++                      right: -4,
++                      bottom: -2,
++                      child: Container(
++                        padding: const EdgeInsets.all(4),
++                        decoration: BoxDecoration(
++                          color: CafeColors.caramel,
++                          shape: BoxShape.circle,
++                          border:
++                              Border.all(color: CafeColors.coffee, width: 2),
++                        ),
++                        child: const Icon(Icons.draw, size: 13),
++                      ),
++                    ),
++                ],
++              ),
++              const SizedBox(height: 4),
++              Text(
++                member.name,
++                maxLines: 2,
++                overflow: TextOverflow.ellipsis,
++                textAlign: TextAlign.center,
++                style: theme.textTheme.labelMedium,
++              ),
++              if (member.isMe) Text('(vos)', style: theme.textTheme.bodySmall),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++}
+diff --git a/lib/features/household/presentation/widgets/qr_scanner_page.dart b/lib/features/household/presentation/widgets/qr_scanner_page.dart
+index 36c22f6..2cd1a14 100644
+--- a/lib/features/household/presentation/widgets/qr_scanner_page.dart
++++ b/lib/features/household/presentation/widgets/qr_scanner_page.dart
+@@ -29,8 +29,8 @@ class _QrScannerPageState extends State<QrScannerPage> {
+                   Navigator.of(context).pop(value);
+                 },
+                 errorBuilder: (context, error, child) => _CameraError(
+-                  permissionDenied:
+-                      error.errorCode == MobileScannerErrorCode.permissionDenied,
++                  permissionDenied: error.errorCode ==
++                      MobileScannerErrorCode.permissionDenied,
+                   onPaste: _pasteInvite,
+                 ),
+               ),
+diff --git a/lib/features/lists/data/sqlite_list_repository.dart b/lib/features/lists/data/sqlite_list_repository.dart
+index be8f894..2aae171 100644
+--- a/lib/features/lists/data/sqlite_list_repository.dart
++++ b/lib/features/lists/data/sqlite_list_repository.dart
+@@ -151,14 +151,9 @@ class SqliteListRepository implements ListRepository {
+     });
+     _appDatabase.notifyChanged();
+     for (final image in images) {
+-      final users = await _appDatabase.database.query(
+-        'product',
+-        columns: ['id'],
+-        where: 'image_src = ? AND deleted_at IS NULL',
+-        whereArgs: [image],
+-        limit: 1,
+-      );
+-      if (users.isEmpty) await _imageStorage.delete(image);
++      if (!await _appDatabase.isDrawingUsed(image)) {
++        await _imageStorage.delete(image);
++      }
+     }
+   }
+ 
+diff --git a/packages/heladera_sync/lib/src/household_database.dart b/packages/heladera_sync/lib/src/household_database.dart
+index 84bf75f..11cd147 100644
+--- a/packages/heladera_sync/lib/src/household_database.dart
++++ b/packages/heladera_sync/lib/src/household_database.dart
+@@ -32,7 +32,7 @@ class HouseholdDatabase {
+         ),
+       );
+ 
+-  static const version = 6;
++  static const version = 7;
+ 
+   static Future<void> onConfigure(Database db) =>
+       db.execute('PRAGMA foreign_keys = ON');
+@@ -51,7 +51,9 @@ class HouseholdDatabase {
+             name TEXT NOT NULL,
+             updated_at INTEGER NOT NULL,
+             deleted_at INTEGER,
+-            seq INTEGER NOT NULL
++            seq INTEGER NOT NULL,
++            image_src TEXT,
++            image_updated_at INTEGER
+           )
+         ''');
+     await db.execute('''
+@@ -129,6 +131,32 @@ class HouseholdDatabase {
+       await _createList(db);
+       await _moveProductsToLists(db);
+     }
++    if (oldVersion < 7) {
++      await db.execute('ALTER TABLE member ADD COLUMN image_src TEXT');
++      await db.execute(
++        'ALTER TABLE member ADD COLUMN image_updated_at INTEGER',
++      );
++      // The previous version ignored the drawings of people it received. Syncing
++      // from zero, once, brings them.
++      await db.delete('peer');
++    }
++  }
++
++  /// Whether a product or a person is still using the drawing [imageSrc].
++  ///
++  /// The same drawing is a single file, however many use it.
++  Future<bool> isDrawingUsed(String imageSrc) async {
++    for (final table in const ['product', 'member']) {
++      final rows = await database.query(
++        table,
++        columns: ['id'],
++        where: 'image_src = ? AND deleted_at IS NULL',
++        whereArgs: [imageSrc],
++        limit: 1,
++      );
++      if (rows.isNotEmpty) return true;
++    }
++    return false;
+   }
+ 
+   /// There is no foreign key to `product` because sync replaces product rows,
+diff --git a/packages/heladera_sync/lib/src/sync_client.dart b/packages/heladera_sync/lib/src/sync_client.dart
+index 2e0cf35..6f165e6 100644
+--- a/packages/heladera_sync/lib/src/sync_client.dart
++++ b/packages/heladera_sync/lib/src/sync_client.dart
+@@ -83,6 +83,7 @@ class SyncClient {
+     );
+     request['changes'] = outgoing;
+     request['max_rows'] = partRows;
++    request['member_images'] = true;
+     // Only the drawings these changes need: listing all of them took much more
+     // than the changes. The other end may then offer some that are here.
+     request['image_hashes'] =
+diff --git a/packages/heladera_sync/lib/src/sync_host.dart b/packages/heladera_sync/lib/src/sync_host.dart
+index 9ea604f..677fbc4 100644
+--- a/packages/heladera_sync/lib/src/sync_host.dart
++++ b/packages/heladera_sync/lib/src/sync_host.dart
+@@ -79,7 +79,12 @@ class SyncHost {
+       available: {...hostHashes, ..._received},
+     );
+     final uploadToClient = SyncImageNegotiation.missingHashes(
+-      referenced: SyncImageNegotiation.referenced(hostChanges, _images),
++      referenced: SyncImageNegotiation.referenced(
++        hostChanges,
++        _images,
++        // An older version takes one it doesn't expect for a mistake.
++        ofPeople: request['member_images'] == true,
++      ),
+       available: clientHashes,
+     );
+     final snapshotId = base64UrlEncode(
+@@ -165,9 +170,9 @@ class SyncHost {
+     // Also the ones that were here and didn't have to travel.
+     final sources = {
+       for (final change in snapshot.request['changes']! as List)
+-        if ((change as Map)['table'] == 'product')
+-          if ((change['row'] as Map)['image_src'] case final String source)
+-            source,
++        if (((change as Map)['row'] as Map)['image_src']
++            case final String source)
++          source,
+     };
+     final needed = {
+       for (final source in sources) _images.hashFromSource(source)
+diff --git a/packages/heladera_sync/lib/src/sync_image_negotiation.dart b/packages/heladera_sync/lib/src/sync_image_negotiation.dart
+index bc81f99..bcf5fc4 100644
+--- a/packages/heladera_sync/lib/src/sync_image_negotiation.dart
++++ b/packages/heladera_sync/lib/src/sync_image_negotiation.dart
+@@ -10,7 +10,10 @@ class SyncImageNegotiation {
+     required Iterable<String> available,
+   }) {
+     final availableSet = available.toSet();
+-    return referenced.where((hash) => !availableSet.contains(hash)).toSet().toList()
++    return referenced
++        .where((hash) => !availableSet.contains(hash))
++        .toSet()
++        .toList()
+       ..sort();
+   }
+ 
+@@ -25,8 +28,12 @@ class SyncImageNegotiation {
+     return hashes;
+   }
+ 
+-  /// The same changes, where products whose drawing isn't [available] say
+-  /// nothing about it.
++  /// The tables whose rows can have a drawing. Older versions only know the one of
++  /// products, and say so by not saying `member_images`.
++  static const _drawn = {'product', 'member'};
++
++  /// The same changes, where rows whose drawing isn't [available] say nothing
++  /// about it.
+   static List<Map<String, Object?>> withoutMissingImages(
+     Object? changes,
+     Set<String> available,
+@@ -41,10 +48,10 @@ class SyncImageNegotiation {
+       }
+       final table = change['table'] as String;
+       final row = Map<String, Object?>.from(change['row'] as Map);
+-      if (table == 'product' && row['image_src'] != null) {
++      if (_drawn.contains(table) && row['image_src'] != null) {
+         final source = row['image_src'];
+         final hash = source is String ? images.hashFromSource(source) : null;
+-        if (hash == null) throw const FormatException('Invalid product image');
++        if (hash == null) throw const FormatException('Invalid image');
+         if (!available.contains(hash)) {
+           row['image_src'] = null;
+           row['image_updated_at'] = null;
+@@ -57,11 +64,13 @@ class SyncImageNegotiation {
+   /// The drawings that [changes] need.
+   static Set<String> referenced(
+     List<Map<String, Object?>> changes,
+-    DrawingStore images,
+-  ) =>
++    DrawingStore images, {
++    bool ofPeople = true,
++  }) =>
+       {
+         for (final change in changes)
+-          if (change['table'] == 'product')
++          if (change['table'] == 'product' ||
++              ofPeople && change['table'] == 'member')
+             if (images.hashFromSource(
+               (change['row']! as Map)['image_src'] as String?,
+             )
+diff --git a/packages/heladera_sync/lib/src/sync_merge_engine.dart b/packages/heladera_sync/lib/src/sync_merge_engine.dart
+index 0662e93..7294680 100644
+--- a/packages/heladera_sync/lib/src/sync_merge_engine.dart
++++ b/packages/heladera_sync/lib/src/sync_merge_engine.dart
+@@ -29,6 +29,19 @@ class SyncMergeEngine {
+     };
+   }
+ 
++  /// The drawing of a person, apart from their name: the newest one wins, and a
++  /// row without one never erases it. It is the same rule as for products.
++  static Map<String, Object?> newestDrawing(
++    Map<String, Object?> local,
++    Map<String, Object?> incoming,
++  ) {
++    final winner = _stickerWins(local, incoming) ? local : incoming;
++    return {
++      'image_src': winner['image_src'],
++      'image_updated_at': winner['image_updated_at'],
++    };
++  }
++
+   /// Whether [incoming] was written after the row it would replace.
+   static bool isNewer(
+     Map<String, Object?> incoming, {
+diff --git a/packages/heladera_sync/lib/src/sync_store.dart b/packages/heladera_sync/lib/src/sync_store.dart
+index 1d93458..c8e64d8 100644
+--- a/packages/heladera_sync/lib/src/sync_store.dart
++++ b/packages/heladera_sync/lib/src/sync_store.dart
+@@ -36,14 +36,21 @@ class SyncStore {
+   Future<Set<String>> availableImageHashes() async {
+     final householdId = await this.householdId;
+     if (householdId == null) return const {};
+-    final rows = await _appDatabase.database.query(
++    final database = _appDatabase.database;
++    final products = await database.query(
+       'product',
+       columns: ['image_src'],
+       where: 'image_src IS NOT NULL AND $_isShared',
+       whereArgs: [householdId],
+     );
++    final members = await database.query(
++      'member',
++      columns: ['image_src'],
++      where: 'image_src IS NOT NULL AND household_id = ?',
++      whereArgs: [householdId],
++    );
+     return _imageStorage.availableHashes([
+-      for (final row in rows) row['image_src']! as String,
++      for (final row in [...products, ...members]) row['image_src']! as String,
+     ]);
+   }
+ 
+@@ -355,7 +362,12 @@ class SyncStore {
+             cleanupImages,
+           );
+         case 'member':
+-          await _applyMember(transaction, currentHouseholdId, incoming);
++          asSent &= await _applyMember(
++            transaction,
++            currentHouseholdId,
++            incoming,
++            cleanupImages,
++          );
+         default:
+           throw const FormatException('Unsupported sync table');
+       }
+@@ -527,60 +539,108 @@ class SyncStore {
+     return fields.every((field) => local[field] == merged[field]);
+   }
+ 
+-  Future<void> _applyMember(
++  /// Returns whether the sender knows what this device has now.
++  Future<bool> _applyMember(
+     Transaction transaction,
+     String householdId,
+     Map<String, Object?> row,
++    Set<String> cleanupImages,
+   ) async {
++    final imageSrc = row['image_src'];
+     if (row['id'] is! String ||
+         row['household_id'] != householdId ||
+         row['name'] is! String ||
++        (row['name'] as String).trim().isEmpty ||
+         row['updated_at'] is! int ||
+-        !_isNullableInt(row['deleted_at'])) {
++        !_isNullableInt(row['deleted_at']) ||
++        !_isNullableInt(row['image_updated_at']) ||
++        (imageSrc != null &&
++            (imageSrc is! String ||
++                _imageStorage.hashFromSource(imageSrc) == null))) {
+       throw const FormatException('Invalid member row');
+     }
+-    final memberId = row['id'] as String;
+-    final incomingName = (row['name'] as String).trim();
+-    if (incomingName.isEmpty) {
+-      throw const FormatException('Invalid member name');
+-    }
++    final incoming = <String, Object?>{
++      for (final field in _memberFields) field: row[field],
++      'name': (row['name'] as String).trim(),
++    };
+     final rows = await transaction.query(
+       'member',
+       where: 'id = ?',
+-      whereArgs: [memberId],
++      whereArgs: [incoming['id']],
+       limit: 1,
+     );
+     final existing = rows.isEmpty ? null : rows.first;
+     if (existing != null && existing['household_id'] != householdId) {
+       throw const FormatException('Member belongs to another household');
+     }
+-    final wins = existing == null ||
+-        (row['updated_at'] as int) > (existing['updated_at'] as int) ||
+-        ((row['updated_at'] as int) == (existing['updated_at'] as int) &&
+-            (incomingName.compareTo(existing['name'] as String) > 0 ||
+-                (incomingName == existing['name'] &&
+-                    _deletedAtOrder(row['deleted_at'] as int?) >
+-                        _deletedAtOrder(existing['deleted_at'] as int?))));
+-    if (!wins) return;
+-    if (existing != null &&
+-        existing['name'] == incomingName &&
+-        existing['updated_at'] == row['updated_at'] &&
+-        existing['deleted_at'] == row['deleted_at']) {
+-      return;
++    final merged = existing == null
++        ? {...incoming}
++        : {
++            ..._memberWins(existing, incoming) ? existing : incoming,
++            ...SyncMergeEngine.newestDrawing(existing, incoming),
++          };
++    // Someone took this person off the list, but this is their phone and it is
++    // still in the household. Saying so, later than that, brings them back.
++    if (merged['deleted_at'] != null &&
++        merged['id'] == await _localMemberId(transaction)) {
++      merged['deleted_at'] = null;
++      merged['updated_at'] = (merged['updated_at']! as int) + 1;
+     }
+-    final sequence = await _appDatabase.nextSequence(transaction);
++    for (final image in [existing?['image_src'], incoming['image_src']]) {
++      if (image is String && image != merged['image_src']) {
++        cleanupImages.add(image);
++      }
++    }
++    final drawing = merged['image_src'];
++    if (merged['deleted_at'] != null && drawing is String) {
++      cleanupImages.add(drawing);
++    }
++    bool isMerged(Map<String, Object?>? row) =>
++        row != null &&
++        _memberFields.every((field) => row[field] == merged[field]);
++    if (isMerged(existing)) return true;
+     await transaction.insert(
+       'member',
+       {
+-        'id': memberId,
+-        'household_id': householdId,
+-        'name': incomingName,
+-        'updated_at': row['updated_at'],
+-        'deleted_at': row['deleted_at'],
+-        'seq': sequence,
++        for (final field in _memberFields) field: merged[field],
++        'seq': await _appDatabase.nextSequence(transaction),
+       },
+       conflictAlgorithm: ConflictAlgorithm.replace,
+     );
++    return isMerged(incoming);
++  }
++
++  static const _memberFields = [
++    'id',
++    'household_id',
++    'name',
++    'updated_at',
++    'deleted_at',
++    'image_src',
++    'image_updated_at',
++  ];
++
++  /// Whether what [local] says, apart from the drawing, stays.
++  bool _memberWins(Map<String, Object?> local, Map<String, Object?> incoming) {
++    final byTime =
++        (local['updated_at']! as int).compareTo(incoming['updated_at']! as int);
++    if (byTime != 0) return byTime > 0;
++    final byName =
++        (local['name']! as String).compareTo(incoming['name']! as String);
++    if (byName != 0) return byName > 0;
++    return _deletedAtOrder(local['deleted_at'] as int?) >=
++        _deletedAtOrder(incoming['deleted_at'] as int?);
++  }
++
++  /// Null on the server, which is nobody.
++  Future<String?> _localMemberId(Transaction transaction) async {
++    final rows = await transaction.query(
++      'local_state',
++      where: 'key = ?',
++      whereArgs: ['member_id'],
++      limit: 1,
++    );
++    return rows.isEmpty ? null : rows.first['value'] as String?;
+   }
+ 
+   /// Someone can change household in the middle of a sync. Nothing of the new one
+@@ -625,14 +685,9 @@ class SyncStore {
+ 
+   Future<void> _cleanupAfterTransaction(Set<String> imageSources) async {
+     for (final imageSrc in imageSources) {
+-      final references = await _appDatabase.database.query(
+-        'product',
+-        columns: ['id'],
+-        where: 'image_src = ? AND deleted_at IS NULL',
+-        whereArgs: [imageSrc],
+-        limit: 1,
+-      );
+-      if (references.isEmpty) await _imageStorage.delete(imageSrc);
++      if (!await _appDatabase.isDrawingUsed(imageSrc)) {
++        await _imageStorage.delete(imageSrc);
++      }
+     }
+   }
+ }
+diff --git a/test/drawing_image_database_test.dart b/test/drawing_image_database_test.dart
+index 3d04f8b..42dde57 100644
+--- a/test/drawing_image_database_test.dart
++++ b/test/drawing_image_database_test.dart
+@@ -44,6 +44,17 @@ void main() {
+           await db.execute(
+             'CREATE TABLE local_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+           );
++          await db.execute(
++            'CREATE TABLE member (id TEXT PRIMARY KEY, '
++            'household_id TEXT NOT NULL, name TEXT NOT NULL, '
++            'updated_at INTEGER NOT NULL, deleted_at INTEGER, '
++            'seq INTEGER NOT NULL)',
++          );
++          await db.execute(
++            'CREATE TABLE peer (member_id TEXT PRIMARY KEY, '
++            'pull_cursor INTEGER NOT NULL DEFAULT 0, '
++            'push_cursor INTEGER NOT NULL DEFAULT 0, address TEXT)',
++          );
+           await db.execute(
+             'CREATE TABLE product ('
+             'id TEXT PRIMARY KEY, household_id TEXT, name TEXT NOT NULL, '
+diff --git a/test/grocery_page_test.dart b/test/grocery_page_test.dart
+index 5e24c4e..884fe0c 100644
+--- a/test/grocery_page_test.dart
++++ b/test/grocery_page_test.dart
+@@ -165,6 +165,9 @@ class _HouseholdRepository implements HouseholdRepository {
+ 
+   @override
+   Stream<List<Member>> watchMembers() => const Stream.empty();
++
++  @override
++  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+ }
+ 
+ void main() {
+diff --git a/test/household_page_test.dart b/test/household_page_test.dart
+index 79ee002..b602bd5 100644
+--- a/test/household_page_test.dart
++++ b/test/household_page_test.dart
+@@ -91,6 +91,9 @@ class _HouseholdRepository implements HouseholdRepository {
+ 
+   @override
+   Stream<List<Member>> watchMembers() => const Stream.empty();
++
++  @override
++  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+ }
+ 
+ void main() {
+diff --git a/test/household_server_test.dart b/test/household_server_test.dart
+index 954deb1..c39ec44 100644
+--- a/test/household_server_test.dart
++++ b/test/household_server_test.dart
+@@ -114,6 +114,7 @@ void main() {
+         overrides: [
+           householdRepositoryProvider.overrideWithValue(households),
+           currentHouseholdProvider.overrideWith((ref) => households.current()),
++          membersProvider.overrideWith((ref) => Stream.value(const [])),
+           syncStateProvider.overrideWith((ref) => Stream.value(SyncState.idle)),
+           serverSyncProvider.overrideWithValue(withServer ? server : null),
+           remindersProvider.overrideWith(
+diff --git a/test/people_section_test.dart b/test/people_section_test.dart
+new file mode 100644
+index 0000000..7d4a7d2
+--- /dev/null
++++ b/test/people_section_test.dart
+@@ -0,0 +1,189 @@
++import 'dart:typed_data';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/drawing_image_storage.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/sticker_svg.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/entities/sticker_drawing.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/providers/grocery_providers.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/widgets/sticker_shine.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/widgets/sticker_view.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/member.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/domain/repositories/household_repository.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/widgets/member_avatar.dart';
++import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/widgets/people_section.dart';
++
++final _face = StickerDrawing([
++  StickerShape.fromPoints(
++    const [Offset(50, 50), Offset(250, 50), Offset(250, 250), Offset(50, 250)],
++    color: const Color(0xFFE53935),
++    strokeWidth: 6,
++    filled: true,
++  ),
++]);
++
++class _Households implements HouseholdRepository {
++  final List<Uint8List> drawings = [];
++  final List<String> removed = [];
++
++  @override
++  Future<void> updateMyDrawing(Uint8List stickerSvg) async =>
++      drawings.add(stickerSvg);
++
++  @override
++  Future<void> removeMember(String id) async => removed.add(id);
++
++  @override
++  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
++}
++
++/// Has the drawing of Ana, without files.
++class _Drawings implements DrawingImageStorage {
++  @override
++  Future<Uint8List?> read(String? imageSrc) async => switch (imageSrc) {
++        'ana' => StickerSvg.encode(_face),
++        'shiny' => StickerSvg.encode(
++            _face.withEffects(StickerEffects.standard),
++          ),
++        _ => null,
++      };
++
++  @override
++  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
++}
++
++void main() {
++  const ana = Member(id: 'a', name: 'Ana', imageSrc: 'ana', isMe: true);
++  const anaUndrawn = Member(id: 'a', name: 'Ana', isMe: true);
++  const beto = Member(id: 'b', name: 'Beto');
++
++  Future<(_Households, List<String>)> open(
++    WidgetTester tester,
++    List<Member> members, {
++    Size size = const Size(400, 900),
++  }) async {
++    tester.view
++      ..physicalSize = size
++      ..devicePixelRatio = 1;
++    addTearDown(tester.view.reset);
++    final households = _Households();
++    final invites = <String>[];
++    await tester.pumpWidget(const SizedBox());
++    await tester.pumpWidget(
++      ProviderScope(
++        overrides: [
++          householdRepositoryProvider.overrideWithValue(households),
++          drawingImageStorageProvider.overrideWithValue(_Drawings()),
++          membersProvider.overrideWith((ref) => Stream.value(members)),
++        ],
++        child: MaterialApp(
++          home: Scaffold(
++            body: SingleChildScrollView(
++              child: PeopleSection(onInvite: () => invites.add('invite')),
++            ),
++          ),
++        ),
++      ),
++    );
++    await tester.pumpAndSettle();
++    return (households, invites);
++  }
++
++  Future<void> tap(WidgetTester tester, Finder finder) async {
++    await tester.tap(finder);
++    await tester.pumpAndSettle();
++  }
++
++  testWidgets('shows everyone with their drawing, or their initial',
++      (tester) async {
++    final (_, invites) = await open(tester, const [ana, beto]);
++    expect(find.byType(MemberAvatar), findsNWidgets(2));
++    expect(find.text('Ana'), findsOneWidget);
++    expect(find.text('(vos)'), findsOneWidget);
++    expect(find.text('Beto'), findsOneWidget);
++    final shown = tester
++        .widgetList<StickerView>(find.byType(StickerView))
++        .map((view) => view.imageSrc);
++    expect(shown, ['ana', null]);
++    // Ana has a drawing, so only Beto shows an initial.
++    expect(find.text('A'), findsNothing);
++    expect(find.text('B'), findsOneWidget);
++    expect(find.textContaining('para dibujarte'), findsNothing);
++
++    await tap(tester, find.text('Invitar a alguien'));
++    expect(invites, ['invite']);
++  });
++
++  testWidgets('glitter and shine show if they were chosen', (tester) async {
++    await open(tester, const [
++      ana,
++      Member(id: 'c', name: 'Caro', imageSrc: 'shiny'),
++    ]);
++    // Images and shaders are made for real.
++    for (var i = 0; i < 200; i++) {
++      await tester.runAsync(
++        () => Future<void>.delayed(const Duration(milliseconds: 10)),
++      );
++      await tester.pump();
++      if (find.byType(StickerShine).evaluate().isNotEmpty) break;
++    }
++    final shine = tester.widget<StickerShine>(find.byType(StickerShine));
++    expect(shine.effects, StickerEffects.standard);
++  });
++
++  testWidgets('tapping yourself draws you, starting from what there was',
++      (tester) async {
++    final (households, _) = await open(tester, const [ana, beto]);
++    await tap(tester, find.text('Ana'));
++    expect(find.text('Tu dibujo'), findsOneWidget);
++    await tap(tester, find.text('Cancelar'));
++    expect(households.drawings, isEmpty);
++
++    await tap(tester, find.text('Ana'));
++    final canvas = find.byKey(const ValueKey('sticker-canvas'));
++    await tester.dragFrom(tester.getCenter(canvas), const Offset(60, 0));
++    await tester.pump();
++    await tap(tester, find.text('Usar dibujo'));
++    final drawn = StickerSvg.decode(households.drawings.single);
++    expect(drawn.shapes, hasLength(2));
++    expect(drawn.shapes.first, _face.shapes.single);
++    expect(find.byType(PeopleSection), findsOneWidget);
++  });
++
++  testWidgets('who has no drawing is told how to make one', (tester) async {
++    await open(tester, const [beto, anaUndrawn]);
++    expect(find.textContaining('para dibujarte'), findsOneWidget);
++    await tap(tester, find.text('Ana'));
++    expect(find.text('Tu dibujo'), findsOneWidget);
++  });
++
++  testWidgets('someone else can be taken off the list, after asking',
++      (tester) async {
++    final (households, _) = await open(tester, const [ana, beto]);
++    await tap(tester, find.text('Beto'));
++    await tap(tester, find.text('Cerrar'));
++    expect(households.removed, isEmpty);
++    await tap(tester, find.text('Beto'));
++    await tap(tester, find.text('Quitar de la lista'));
++    expect(households.removed, ['b']);
++  });
++
++  testWidgets('a big household fits a narrow phone with large text',
++      (tester) async {
++    tester.platformDispatcher.textScaleFactorTestValue = 2;
++    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
++    await open(
++      tester,
++      [
++        ana,
++        for (var i = 0; i < 19; i++)
++          Member(id: '$i', name: 'Maximiliano Bartolomé $i'),
++      ],
++      size: const Size(320, 700),
++    );
++    expect(tester.takeException(), isNull);
++    expect(find.byType(MemberAvatar), findsNWidgets(20));
++  });
++}
+diff --git a/test/server_sync_test.dart b/test/server_sync_test.dart
+index b6c49b6..b4129fd 100644
+--- a/test/server_sync_test.dart
++++ b/test/server_sync_test.dart
+@@ -31,7 +31,8 @@ class _Phone {
+   final AppDatabase database;
+   final DrawingImageStorage drawings;
+   final ServerSend _server;
+-  late final households = SqliteHouseholdRepository(database);
++  late final households =
++      SqliteHouseholdRepository(database, imageStorage: drawings);
+   late final lists = SqliteListRepository(database, imageStorage: drawings);
+   late final groceries =
+       SqliteGroceryRepository(database, imageStorage: drawings);
+@@ -228,6 +229,17 @@ void main() {
+     expect(ana.sync.state.lastSyncedAt, isNull);
+   });
+ 
++  test('the drawings of people go through the server too', () async {
++    await connectBoth();
++    final face = utf8.encode('<svg>Ana</svg>');
++    await ana.households.updateMyDrawing(face);
++    await ana.sync.sync();
++    await beto.sync.sync();
++    final members = await beto.households.watchMembers().first;
++    expect(members.map((member) => member.name), ['Beto', 'Ana']);
++    expect(await beto.drawings.read(members.last.imageSrc), face);
++  });
++
+   test('a household that is not on the server asks it nothing', () async {
+     await ana.sync.refresh();
+     await ana.sync.sync();
+diff --git a/test/sync_exchange_test.dart b/test/sync_exchange_test.dart
+index 28a5431..06afeea 100644
+--- a/test/sync_exchange_test.dart
++++ b/test/sync_exchange_test.dart
+@@ -37,7 +37,8 @@ class _Phone {
+ 
+   final AppDatabase database;
+   final _Drawings drawings;
+-  late final households = SqliteHouseholdRepository(database);
++  late final households =
++      SqliteHouseholdRepository(database, imageStorage: drawings);
+   late final groceries =
+       SqliteGroceryRepository(database, imageStorage: drawings);
+   late final _store = SyncDataStore(database, imageStorage: drawings);
+@@ -59,6 +60,12 @@ class _Phone {
+           product.name: await drawings.read(product.imageSrc),
+       };
+ 
++  /// Who is in the household, and the drawing each one can show.
++  Future<Map<String, Uint8List?>> get people async => {
++        for (final member in await households.watchMembers().first)
++          member.name: await drawings.read(member.imageSrc),
++      };
++
+   Future<void> syncWith(_Link peer) =>
+       client.syncWith(peer, isCurrent: () => true);
+ }
+@@ -77,6 +84,9 @@ class _Link implements SyncPeer {
+   final List<List<Object?>> received = [];
+   int bytes = 0;
+ 
++  /// Speaks like the versions that didn't know that people have drawings.
++  bool isOld = false;
++
+   /// Breaks the connection before this many drawings.
+   int? maxDrawings;
+   Future<void> Function()? afterNegotiating;
+@@ -109,6 +119,7 @@ class _Link implements SyncPeer {
+ 
+   @override
+   Future<Map<String, Object?>> negotiate(Map<String, Object?> request) async {
++    if (isOld) request.remove('member_images');
+     final answer =
+         _travel(await to.host.negotiate(await from.id, _travel(request)));
+     await afterNegotiating?.call();
+@@ -604,6 +615,200 @@ void main() {
+     );
+   });
+ 
++  group('people', () {
++    final (ana1, ana2) = (_drawing('ana'), _drawing('ana otra vez'));
++    Future<void> sync(_Phone from, _Phone to) =>
++        from.syncWith(_Link(from: from, to: to));
++
++    test('their drawings travel like the ones of the products', () async {
++      await ana.households.updateMyDrawing(ana1);
++      final first = _Link(from: ana, to: beto);
++      await ana.syncWith(first);
++      for (final phone in [ana, beto]) {
++        expect(await phone.people, {'Ana': ana1, 'Beto': null});
++      }
++      final mine = await beto.households.watchMembers().first;
++      expect(mine.map((member) => (member.name, member.isMe)), [
++        ('Beto', true),
++        ('Ana', false),
++      ]);
++
++      // Also to who asks for it, and when it changes.
++      await beto.households.updateMyDrawing(_drawing('beto'));
++      await ana.households.updateMyDrawing(ana2);
++      await sync(beto, ana);
++      for (final phone in [ana, beto]) {
++        expect(await phone.people, {'Ana': ana2, 'Beto': _drawing('beto')});
++      }
++      // The old one is gone from both.
++      for (final phone in [ana, beto]) {
++        expect(
++          await phone.drawings.readHash(sha256.convert(ana1).toString()),
++          isNull,
++        );
++      }
++      // Beto still has to confirm what he got.
++      await sync(ana, beto);
++      final quiet = _Link(from: ana, to: beto);
++      await ana.syncWith(quiet);
++      expect(quiet.bytes, lessThan(1024));
++    });
++
++    test('an older version still syncs, and erases nothing', () async {
++      await beto.households.updateMyDrawing(ana1);
++      await beto.add('Pan', drawing: _drawing('pan'));
++      await beto.syncWith(_Link(from: beto, to: ana));
++
++      // It would take a drawing it doesn't know about for a mistake.
++      final caro = await open('caro');
++      await caro.households
++          .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
++      final old = _Link(from: caro, to: beto)..isOld = true;
++      await caro.syncWith(old);
++      expect(old.drawingsReceived, [
++        sha256.convert(_drawing('pan')).toString(),
++      ]);
++
++      // And it sends people without any.
++      final row =
++          (await ana.database.database.query('member', where: "name = 'Beto'"))
++              .single;
++      await ana.database.database.update(
++        'member',
++        {
++          'name': 'Alberto',
++          'updated_at': (row['updated_at']! as int) + 1,
++          'image_src': null,
++          'image_updated_at': null,
++          'seq': 9999
++        },
++        where: 'id = ?',
++        whereArgs: [row['id']],
++      );
++      await ana.database.writeLocalState('seq_counter', '9999');
++      await sync(ana, beto);
++      expect((await beto.people)['Alberto'], ana1);
++    });
++
++    test('changing a drawing deletes the one that nobody uses', () async {
++      await ana.households.updateMyDrawing(ana1);
++      await ana.households.updateMyDrawing(ana1);
++      expect((await ana.people)['Ana'], ana1);
++      await ana.households.updateMyDrawing(ana2);
++      expect(
++        await ana.drawings.readHash(sha256.convert(ana1).toString()),
++        isNull,
++      );
++    });
++
++    test('a drawing shared with a product stays while someone uses it',
++        () async {
++      await ana.households.updateMyDrawing(ana1);
++      final milk = await ana.add('Leche', drawing: ana1);
++      await sync(ana, beto);
++      await ana.groceries.deleteProduct(milk);
++      await sync(ana, beto);
++      for (final phone in [ana, beto]) {
++        expect((await phone.people)['Ana'], ana1);
++      }
++
++      await ana.add('Pan', drawing: ana1);
++      await ana.households.updateMyDrawing(ana2);
++      await sync(ana, beto);
++      for (final phone in [ana, beto]) {
++        expect((await phone.products)['Pan'], ana1);
++        expect((await phone.people)['Ana'], ana2);
++      }
++    });
++
++    test('who left can be taken off the list, for everyone', () async {
++      final caro = await open('caro');
++      final invite = await ana.households.inviteQrPayload();
++      await caro.households.joinFromQr(invite, 'Caro');
++      await caro.households.updateMyDrawing(_drawing('caro'));
++      await sync(caro, ana);
++      await sync(beto, ana);
++      expect((await beto.people).keys, ['Beto', 'Ana', 'Caro']);
++
++      await caro.households.createHousehold('Otra', 'Caro');
++      await ana.households.removeMember(
++        (await ana.households.watchMembers().first)
++            .singleWhere((member) => member.name == 'Caro')
++            .id,
++      );
++      await sync(ana, beto);
++      for (final phone in [ana, beto]) {
++        expect(await phone.people, {'Ana': null, 'Beto': null});
++        expect(
++          await phone.drawings
++              .readHash(sha256.convert(_drawing('caro')).toString()),
++          isNull,
++        );
++      }
++      // And coming back is being someone new.
++      await caro.households.joinFromQr(invite, 'Caro');
++      await sync(caro, ana);
++      expect((await ana.people).keys, ['Ana', 'Beto', 'Caro']);
++    });
++
++    test('someone who was taken off by mistake comes back', () async {
++      await beto.households.updateMyDrawing(ana1);
++      await sync(beto, ana);
++      await expectLater(
++        ana.households.removeMember(await ana.id),
++        throwsArgumentError,
++      );
++      await ana.households.removeMember(await beto.id);
++      expect((await ana.people).keys, ['Ana']);
++
++      for (var i = 0; i < 2; i++) {
++        await sync(ana, beto);
++        await sync(beto, ana);
++      }
++      for (final phone in [ana, beto]) {
++        expect((await phone.people)['Beto'], ana1);
++      }
++      final quiet = _Link(from: ana, to: beto);
++      await ana.syncWith(quiet);
++      expect(quiet.bytes, lessThan(1024));
++    });
++  });
++
++  test('updating the app keeps the people and syncs from zero once', () async {
++    final path = '${root.path}/v6.sqlite';
++    final old = await databaseFactory.openDatabase(
++      path,
++      options: OpenDatabaseOptions(
++        version: 6,
++        onCreate: (db, _) async {
++          for (final table in [
++            'member (id TEXT PRIMARY KEY, household_id TEXT NOT NULL, name TEXT NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, seq INTEGER NOT NULL)',
++            'peer (member_id TEXT PRIMARY KEY, pull_cursor INTEGER NOT NULL DEFAULT 0, push_cursor INTEGER NOT NULL DEFAULT 0, address TEXT)',
++            'local_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
++          ]) {
++            await db.execute('CREATE TABLE $table');
++          }
++          await db.insert('member', {
++            'id': 'me',
++            'household_id': 'home',
++            'name': 'Ana',
++            'updated_at': 1,
++            'seq': 1,
++          });
++          await db.insert('local_state', {'key': 'member_id', 'value': 'me'});
++          await db.insert('peer', {'member_id': 'beto', 'pull_cursor': 40});
++        },
++      ),
++    );
++    await old.close();
++    final database = await AppDatabase.open(databasePath: path);
++    addTearDown(database.close);
++    final me =
++        (await SqliteHouseholdRepository(database).watchMembers().first).single;
++    expect((me.name, me.imageSrc, me.isMe), ('Ana', null, true));
++    expect(await database.database.query('peer'), isEmpty);
++  });
++
+   test('the app tries again by itself when trying again helps', () {
+     for (final (error, retries) in [
+       (const SocketException('x'), true),

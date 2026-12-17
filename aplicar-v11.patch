@@ -1,0 +1,956 @@
+diff --git a/design.md b/design.md
+index f8e834f..500464f 100644
+--- a/design.md
++++ b/design.md
+@@ -953,8 +953,8 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
+ | 3a | Small syncs, in parts, that survive dropped connections | Done |
+ | | The app syncs with the server | Done |
+ | 3b | Connecting the home from its screen | Done |
+-| 4 | The server tells open phones that something changed | Next |
+-| 5 | Online, for our home | |
++| 4 | The server tells open phones that something changed | Done |
++| 5 | Online, for our home | Next |
+ | 6 | Accounts, and removing a phone | |
+ | 7 | Payments | |
+ 
+@@ -962,9 +962,14 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
+ 
+ `ServerSync` decides when to sync and what to do when it doesn't work.
+ 
+-- **When:** on opening the app or coming back to it, 0.7 seconds after a change, and
+-  every minute while it is open. After a failure, in 5 seconds, then 10, up to a minute.
+-  In the background it rests.
++- **When:** on opening the app or coming back to it, 0.3 seconds after a change, and when
++  the server says that something changed. Also every minute while it can't hear the
++  server, and every ten when it can, just in case. After a failure, in 5 seconds, then
++  10, up to a minute. In the background it rests.
++- **News:** the phone keeps a request open, `GET /sync/news`, that never ends. The server
++  writes `!` in it when someone else saved something, and `.` every 25 seconds so that
++  nobody in between closes it. It never says what changed. If a minute goes by without
++  hearing anything, the phone opens it again.
+ - **What the phone saves** is in `local_state`: its key, the household it got into, and
+   the invite code while it hasn't been used. Changing household deletes them. The key is
+   saved before asking, so losing the answer doesn't lock the phone out.
+@@ -1036,6 +1041,23 @@ sequenceDiagram
+   Note over A,S: If something was left for another part, again from the manifest
+ ```
+ 
++### How one finds out what the other did
++
++```mermaid
++sequenceDiagram
++  participant A as Ana's phone
++  participant S as Server
++  participant B as Beto's phone
++  B->>S: GET /sync/news
++  S-->>B: . (still here, every 25 seconds)
++  A->>A: Buys milk, and waits 0.3 seconds for more
++  A->>S: One sync
++  S->>S: Merges it
++  S-->>B: ! (something changed)
++  B->>S: One sync
++  S-->>B: The milk
++```
++
+ ### Two phones adding something at once
+ 
+ The numbers are simplified: lists and people count as changes too.
+diff --git a/lib/features/sync/data/server_sync.dart b/lib/features/sync/data/server_sync.dart
+index b994aab..241f2ee 100644
+--- a/lib/features/sync/data/server_sync.dart
++++ b/lib/features/sync/data/server_sync.dart
+@@ -36,8 +36,10 @@ class ServerState {
+ /// How long to wait for each thing.
+ class ServerSyncTimes {
+   const ServerSyncTimes({
+-    this.afterChange = const Duration(milliseconds: 700),
++    this.afterChange = const Duration(milliseconds: 300),
+     this.whileOpen = const Duration(minutes: 1),
++    this.whileListening = const Duration(minutes: 10),
++    this.silence = const Duration(seconds: 60),
+     this.firstRetry = const Duration(seconds: 5),
+     this.longestRetry = const Duration(minutes: 1),
+   });
+@@ -45,8 +47,15 @@ class ServerSyncTimes {
+   /// Several changes in a row go together.
+   final Duration afterChange;
+ 
+-  /// What the others do is only known by asking.
++  /// Without news from the server, what the others do is only known by asking.
+   final Duration whileOpen;
++
++  /// With news there is no need, but it doesn't hurt.
++  final Duration whileListening;
++
++  /// The server says something more often than this. If it doesn't, the
++  /// connection was lost without anyone noticing.
++  final Duration silence;
+   final Duration firstRetry;
+   final Duration longestRetry;
+ }
+@@ -60,8 +69,10 @@ class ServerSync with WidgetsBindingObserver {
+     this._database, {
+     required DrawingStore drawings,
+     required ServerSend send,
++    ServerOpen? open,
+     ServerSyncTimes times = const ServerSyncTimes(),
+   })  : _send = send,
++        _open = open,
+         _times = times,
+         _client = SyncClient(
+           SyncStore(_database, imageStorage: drawings),
+@@ -82,6 +93,7 @@ class ServerSync with WidgetsBindingObserver {
+ 
+   final AppDatabase _database;
+   final ServerSend _send;
++  final ServerOpen? _open;
+   final ServerSyncTimes _times;
+   final SyncClient _client;
+   final _states = StreamController<ServerState>.broadcast();
+@@ -101,6 +113,12 @@ class ServerSync with WidgetsBindingObserver {
+   Timer? _next;
+   late Duration _retry = _times.firstRetry;
+ 
++  /// The request that stays open, to know at once when something changes.
++  StreamSubscription<bool>? _news;
++  Timer? _silence;
++  Timer? _listenAgain;
++  late Duration _listenRetry = _times.firstRetry;
++
+   ServerState get state => _state;
+   Stream<ServerState> get states => _states.stream;
+ 
+@@ -137,6 +155,7 @@ class ServerSync with WidgetsBindingObserver {
+   Future<void> refresh() {
+     _generation++;
+     _retry = _times.firstRetry;
++    _stopListening();
+     _state = const ServerState(ServerPhase.disconnected);
+     return sync();
+   }
+@@ -193,6 +212,7 @@ class ServerSync with WidgetsBindingObserver {
+       _retry = _times.firstRetry;
+       _lastSyncedAt = DateTime.now();
+       _publish(ServerPhase.synced);
++      _listen(server);
+     } on ServerRefusal catch (refusal) {
+       if (isCurrent()) await _onRefusal(refusal);
+     } catch (error, stackTrace) {
+@@ -213,6 +233,7 @@ class ServerSync with WidgetsBindingObserver {
+         // This phone isn't in. What it has stays here.
+         await _forget();
+         _isConnected = false;
++        _stopListening();
+         _publish(ServerPhase.disconnected, refusal.reason);
+       case _ when refusal.isTemporary:
+         _publish(ServerPhase.retrying, refusal.reason);
+@@ -226,7 +247,10 @@ class ServerSync with WidgetsBindingObserver {
+     if (_disposed || !_inForeground || !_isConnected) return;
+     switch (_state.phase) {
+       case ServerPhase.synced:
+-        _next = Timer(_times.whileOpen, () => unawaited(sync()));
++        _next = Timer(
++          _news == null ? _times.whileOpen : _times.whileListening,
++          () => unawaited(sync()),
++        );
+       case ServerPhase.refused when _state.reason == 'protocol':
+         // Only updating the app helps.
+         break;
+@@ -237,6 +261,57 @@ class ServerSync with WidgetsBindingObserver {
+     }
+   }
+ 
++  // News
++
++  /// Keeps a request open to know at once when something changes.
++  void _listen(ServerSyncPeer server) {
++    final open = _open;
++    if (open == null ||
++        _news != null ||
++        !_inForeground ||
++        (_listenAgain?.isActive ?? false)) {
++      return;
++    }
++    var isFirst = true;
++    _news = server.news(open).listen(
++      (changed) {
++        _listenRetry = _times.firstRetry;
++        _waitForSilence();
++        // Something may have changed just before this was open.
++        if (changed || isFirst) unawaited(sync());
++        isFirst = false;
++      },
++      onError: (_) => _lostNews(),
++      onDone: _lostNews,
++      cancelOnError: true,
++    );
++    _waitForSilence();
++  }
++
++  void _waitForSilence() {
++    _silence?.cancel();
++    _silence = Timer(_times.silence, _lostNews);
++  }
++
++  /// Without news it goes on by asking, and tries to listen again in a while.
++  void _lostNews() {
++    _stopListening();
++    if (_disposed || !_inForeground || !_isConnected) return;
++    // It was counting on the news to ask less often.
++    if (_state.phase == ServerPhase.synced) _scheduleNext();
++    _listenAgain = Timer(_listenRetry, () => unawaited(sync()));
++    final doubled = _listenRetry * 2;
++    _listenRetry =
++        doubled > _times.longestRetry ? _times.longestRetry : doubled;
++  }
++
++  void _stopListening() {
++    _silence?.cancel();
++    _listenAgain?.cancel();
++    unawaited(_news?.cancel());
++    _news = null;
++  }
++
+   // Getting in
+ 
+   /// Takes the current household to the server.
+@@ -342,9 +417,11 @@ class ServerSync with WidgetsBindingObserver {
+     if (state == AppLifecycleState.paused) {
+       _inForeground = false;
+       _next?.cancel();
++      _stopListening();
+     } else if (state == AppLifecycleState.resumed && !_inForeground) {
+       _inForeground = true;
+       _retry = _times.firstRetry;
++      _listenRetry = _times.firstRetry;
+       if (_isConnected) unawaited(sync());
+     }
+   }
+@@ -359,6 +436,7 @@ class ServerSync with WidgetsBindingObserver {
+     WidgetsBinding.instance.removeObserver(this);
+     _changed?.cancel();
+     _next?.cancel();
++    _stopListening();
+     await _localChanges.cancel();
+     await _states.close();
+   }
+diff --git a/lib/features/sync/presentation/providers/sync_providers.dart b/lib/features/sync/presentation/providers/sync_providers.dart
+index b93f0dc..98ba41c 100644
+--- a/lib/features/sync/presentation/providers/sync_providers.dart
++++ b/lib/features/sync/presentation/providers/sync_providers.dart
+@@ -64,6 +64,7 @@ final serverSyncProvider = Provider<ServerSync?>((ref) {
+     ref.watch(appDatabaseProvider),
+     drawings: ref.watch(drawingImageStorageProvider),
+     send: ServerSyncPeer.over(client, address),
++    open: ServerSyncPeer.openOver(client, address),
+   );
+   ref.onDispose(() {
+     client.close(force: true);
+diff --git a/packages/heladera_sync/lib/src/server_sync_peer.dart b/packages/heladera_sync/lib/src/server_sync_peer.dart
+index 05b0809..8f8f224 100644
+--- a/packages/heladera_sync/lib/src/server_sync_peer.dart
++++ b/packages/heladera_sync/lib/src/server_sync_peer.dart
+@@ -13,6 +13,18 @@ typedef ServerSend = Future<({int status, Uint8List body})> Function(
+   required List<int> body,
+ });
+ 
++/// Opens a request whose answer arrives little by little.
++typedef ServerOpen = Future<({int status, Stream<List<int>> body})> Function(
++  String path, {
++  required Map<String, String> headers,
++});
++
++/// What the server says in the request that stays open.
++abstract final class ServerNews {
++  static const stillHere = '.';
++  static const changed = '!';
++}
++
+ /// The server, as one more device to sync with.
+ ///
+ /// The connection is encrypted and proves who the server is, so unlike a phone
+@@ -35,6 +47,54 @@ class ServerSyncPeer implements SyncPeer {
+     return id;
+   }
+ 
++  /// Says `true` when something changed on the server, and `false` now and then
++  /// just to say that it is still there. It ends when the connection does.
++  Stream<bool> news(ServerOpen open) {
++    StreamSubscription<List<int>>? body;
++    var cancelled = false;
++    late final StreamController<bool> news;
++
++    Future<void> start() async {
++      try {
++        final answer = await open('/sync/news', headers: _headers);
++        if (answer.status != HttpStatus.ok) {
++          final body = await answer.body.expand((chunk) => chunk).toList();
++          throw ServerRefusal.from(answer.status, body);
++        }
++        body = answer.body.listen(
++          (chunk) => news.add(
++            utf8
++                .decode(chunk, allowMalformed: true)
++                .contains(ServerNews.changed),
++          ),
++          onError: news.addError,
++          onDone: news.close,
++        );
++        // Nobody was waiting for it any more. It would stay open for ever.
++        if (cancelled) await body?.cancel();
++      } catch (error, stackTrace) {
++        if (cancelled) return;
++        news.addError(error, stackTrace);
++        await news.close();
++      }
++    }
++
++    news = StreamController(
++      onListen: start,
++      onCancel: () {
++        cancelled = true;
++        return body?.cancel();
++      },
++    );
++    return news.stream;
++  }
++
++  Map<String, String> get _headers => {
++        HttpHeaders.authorizationHeader: 'Bearer $_key',
++        'x-protocol': '$syncProtocolVersion',
++        'x-time': '${DateTime.now().millisecondsSinceEpoch}',
++      };
++
+   /// Takes a household to the server. [setupCode] is the one of whoever runs it.
+   ///
+   /// This and [acceptInvite] can be asked again with the same key when the answer
+@@ -117,12 +177,7 @@ class ServerSyncPeer implements SyncPeer {
+     final answer = await _send(
+       method,
+       path,
+-      headers: {
+-        HttpHeaders.authorizationHeader: 'Bearer $_key',
+-        'x-protocol': '$syncProtocolVersion',
+-        'x-time': '${DateTime.now().millisecondsSinceEpoch}',
+-        ...headers,
+-      },
++      headers: {..._headers, ...headers},
+       body: body,
+     );
+     if (answer.status != HttpStatus.ok) {
+@@ -156,6 +211,20 @@ class ServerSyncPeer implements SyncPeer {
+       };
+ 
+   static const _maxAnswerBytes = 10 * 1024 * 1024;
++
++  /// The same as [over], for requests that stay open.
++  static ServerOpen openOver(HttpClient client, Uri address) => (
++        path, {
++        required headers,
++      }) async {
++        final request = await client
++            .getUrl(address.resolve(path))
++            .timeout(const Duration(seconds: 15));
++        headers.forEach(request.headers.set);
++        final response =
++            await request.close().timeout(const Duration(seconds: 30));
++        return (status: response.statusCode, body: response);
++      };
+ }
+ 
+ /// The server understood and said no, or couldn't answer now.
+diff --git a/server/README.md b/server/README.md
+index dcbc0d2..1d2906d 100644
+--- a/server/README.md
++++ b/server/README.md
+@@ -22,6 +22,24 @@ Para ver dos teléfonos de mentira que nunca se encuentran y terminan iguales:
+ dart run example/dos_telefonos.dart
+ ```
+ 
++## Probarlo con la app
++
++En la computadora, con el teléfono en la misma red Wi-Fi:
++
++```sh
++cd server
++HELADERA_SETUP_CODE=un-codigo-bien-largo dart run bin/server.dart
++```
++
++Y en otra terminal, desde la carpeta del proyecto, con la IP de la computadora:
++
++```sh
++flutter run --dart-define=HELADERA_SERVER=http://192.168.1.20:8080
++```
++
++En **Tu hogar** aparece **Sincronización por internet**. El primer teléfono conecta el
++hogar con el código, y los demás entran con una invitación suya.
++
+ ## Configuración
+ 
+ Se lee de variables de entorno:
+@@ -39,6 +57,8 @@ Se lee de variables de entorno:
+ - `POST /invites`: un código para sumar un teléfono, que sirve una vez y por un día.
+   Necesita la clave del teléfono en `Authorization: Bearer …`.
+ - `POST /invites/accept`: conecta un teléfono con ese código.
++- `GET /sync/news`: un pedido que queda abierto. Escribe `!` cuando otro teléfono del
++  hogar cambió algo, y `.` cada 25 segundos para que no se corte.
+ - `GET /sync`, `POST /sync/manifest`, `/sync/images/…` y `POST /sync`: lo mismo que se
+   piden dos teléfonos entre sí. Necesitan la clave, la versión de los mensajes en
+   `X-Protocol` y la hora del teléfono en `X-Time`.
+diff --git a/server/bin/server.dart b/server/bin/server.dart
+index 647bbc0..e72bde1 100644
+--- a/server/bin/server.dart
++++ b/server/bin/server.dart
+@@ -35,8 +35,9 @@ Future<void> main() async {
+     const Duration(minutes: 1),
+     (_) => unawaited(homes.closeIdle()),
+   );
++  final heladera = HeladeraServer(registry, homes, setupCode: setupCode);
+   final server = await shelf_io.serve(
+-    HeladeraServer(registry, homes, setupCode: setupCode).call,
++    heladera.call,
+     InternetAddress.anyIPv4,
+     port,
+   );
+@@ -51,7 +52,13 @@ Future<void> main() async {
+     ProcessSignal.sigterm.watch().first,
+   ]);
+   closeIdle.cancel();
+-  await server.close();
++  await heladera.close();
++  // Lets the requests that are halfway end, but not for ever.
++  try {
++    await server.close().timeout(const Duration(seconds: 5));
++  } on TimeoutException {
++    await server.close(force: true);
++  }
+   await homes.close();
+   await registry.close();
+   exit(0);
+diff --git a/server/lib/heladera_server.dart b/server/lib/heladera_server.dart
+index 8edc776..e2965ec 100644
+--- a/server/lib/heladera_server.dart
++++ b/server/lib/heladera_server.dart
+@@ -1,5 +1,6 @@
+ export 'src/attempt_limiter.dart';
+ export 'src/heladera_server.dart';
+ export 'src/home_store.dart';
++export 'src/news.dart';
+ export 'src/refusal.dart';
+ export 'src/registry.dart';
+diff --git a/server/lib/src/heladera_server.dart b/server/lib/src/heladera_server.dart
+index c8a0f0c..dcbe12f 100644
+--- a/server/lib/src/heladera_server.dart
++++ b/server/lib/src/heladera_server.dart
+@@ -8,6 +8,7 @@ import 'package:shelf/shelf.dart';
+ 
+ import 'attempt_limiter.dart';
+ import 'home_store.dart';
++import 'news.dart';
+ import 'refusal.dart';
+ import 'registry.dart';
+ 
+@@ -17,11 +18,13 @@ class HeladeraServer {
+   HeladeraServer(
+     this._registry,
+     this._homes, {
++    News? news,
+     String? setupCode,
+     String Function(Request request) addressOf = _connectionAddress,
+     void Function(String line) log = _toStandardOutput,
+     DateTime Function() now = DateTime.now,
+-  })  : _setupCode = setupCode,
++  })  : _news = news ?? News(),
++        _setupCode = setupCode,
+         _addressOf = addressOf,
+         _log = log,
+         _now = now,
+@@ -40,12 +43,16 @@ class HeladeraServer {
+ 
+   final Registry _registry;
+   final HomeStore _homes;
++  final News _news;
+   final String? _setupCode;
+   final String Function(Request request) _addressOf;
+   final void Function(String line) _log;
+   final DateTime Function() _now;
+   final AttemptLimiter _limiter;
+ 
++  /// Ends what never ends by itself, so that the server can stop.
++  Future<void> close() => _news.close();
++
+   Future<Response> call(Request request) async {
+     Response response;
+     try {
+@@ -142,9 +149,23 @@ class HeladeraServer {
+ 
+         case ('POST', '/sync'):
+           final data = await _read(request, _maxSyncBytes);
+-          return await _homes.use(
++          final answer = await _homes.use(
+             phone.homeId,
+-            (home) async => _json(200, await home.exchange(id, data)),
++            (home) => home.exchange(id, data),
++          );
++          if (data['changes'] case [_, ...]) _news.tellOthers(phone);
++          return _json(200, answer);
++
++        case ('GET', '/sync/news'):
++          return Response.ok(
++            _news.listen(phone),
++            headers: {
++              'content-type': 'text/plain',
++              // Nobody in between should keep it for later.
++              'cache-control': 'no-store',
++              'x-accel-buffering': 'no',
++            },
++            context: {'shelf.io.buffer_output': false},
+           );
+ 
+         case ('POST', _) when imageHash != null:
+diff --git a/server/lib/src/news.dart b/server/lib/src/news.dart
+new file mode 100644
+index 0000000..4f081d1
+--- /dev/null
++++ b/server/lib/src/news.dart
+@@ -0,0 +1,71 @@
++import 'dart:async';
++import 'dart:convert';
++
++import 'package:heladera_sync/heladera_sync.dart';
++
++import 'registry.dart';
++
++/// Tells the phones that are open when something changed in their home.
++///
++/// Each one has a request that never ends, and gets a character now and then. It
++/// never says what changed: they find out by syncing.
++class News {
++  News({Duration heartbeat = const Duration(seconds: 25)}) {
++    // It keeps whatever is in the middle from closing a quiet connection, and
++    // finds out about the phones that left.
++    _heartbeat = Timer.periodic(heartbeat, (_) {
++      for (final listeners in _homes.values) {
++        for (final listener in listeners.values) {
++          listener.add(_stillHere);
++        }
++      }
++    });
++  }
++
++  static final _stillHere = utf8.encode(ServerNews.stillHere);
++  static final _changed = utf8.encode(ServerNews.changed);
++
++  late final Timer _heartbeat;
++
++  /// By home and member.
++  final Map<String, Map<String, StreamController<List<int>>>> _homes = {};
++
++  int get listenerCount =>
++      _homes.values.fold(0, (count, listeners) => count + listeners.length);
++
++  /// A phone has one at a time: a new one ends the one it had.
++  Stream<List<int>> listen(ConnectedPhone phone) {
++    final listeners = _homes.putIfAbsent(phone.homeId, () => {});
++    unawaited(listeners[phone.memberId]?.close());
++    late final StreamController<List<int>> listener;
++    listener = StreamController(
++      onCancel: () {
++        if (!identical(listeners[phone.memberId], listener)) return;
++        listeners.remove(phone.memberId);
++        if (listeners.isEmpty) _homes.remove(phone.homeId);
++      },
++    );
++    listeners[phone.memberId] = listener;
++    return (listener..add(_stillHere)).stream;
++  }
++
++  /// Something of [phone] was saved, so the others have something to ask for.
++  void tellOthers(ConnectedPhone phone) {
++    final listeners = _homes[phone.homeId]?.entries ?? const [];
++    for (final MapEntry(key: memberId, value: listener) in listeners) {
++      if (memberId != phone.memberId) listener.add(_changed);
++    }
++  }
++
++  Future<void> close() async {
++    _heartbeat.cancel();
++    final listeners = [
++      for (final home in _homes.values) ...home.values,
++    ];
++    _homes.clear();
++    // Not waiting for each one: a phone that left never reads the end.
++    for (final listener in listeners) {
++      unawaited(listener.close());
++    }
++  }
++}
+diff --git a/server/lib/testing.dart b/server/lib/testing.dart
+index 25e44fe..2a4d3b2 100644
+--- a/server/lib/testing.dart
++++ b/server/lib/testing.dart
+@@ -28,3 +28,12 @@ ServerSend sendTo(HeladeraServer Function() server) => (
+       await response.read().forEach(bytes.add);
+       return (status: response.statusCode, body: bytes.takeBytes());
+     };
++
++/// Opens a request that never ends, in the same way.
++ServerOpen openTo(HeladeraServer Function() server) =>
++    (path, {required headers}) async {
++      final response = await server()(
++        Request('GET', Uri.parse('http://server$path'), headers: headers),
++      );
++      return (status: response.statusCode, body: response.read());
++    };
+diff --git a/server/test/heladera_server_test.dart b/server/test/heladera_server_test.dart
+index 9377088..f4707ca 100644
+--- a/server/test/heladera_server_test.dart
++++ b/server/test/heladera_server_test.dart
+@@ -58,6 +58,7 @@ void main() {
+     );
+   });
+   tearDown(() async {
++    await server.close();
+     await registry.close();
+     await directory.delete(recursive: true);
+   });
+diff --git a/server/test/sync_test.dart b/server/test/sync_test.dart
+index 32fa4c4..865db26 100644
+--- a/server/test/sync_test.dart
++++ b/server/test/sync_test.dart
+@@ -104,6 +104,7 @@ void main() {
+   late Directory homesFolder;
+   late Registry registry;
+   late HomeStore homes;
++  late News news;
+   late HeladeraServer server;
+   late Duration ahead;
+   late List<String> log;
+@@ -116,6 +117,7 @@ void main() {
+   HeladeraServer openServer() => HeladeraServer(
+         registry,
+         homes,
++        news: news,
+         setupCode: _setupCode,
+         log: log.add,
+         now: now,
+@@ -163,6 +165,7 @@ void main() {
+       '${directory.path}/central.sqlite',
+     );
+     homes = openHomes();
++    news = News(heartbeat: const Duration(milliseconds: 50));
+     server = openServer();
+     ana = await phone(1, 1, 'Ana');
+     beto = await phone(1, 2, 'Beto');
+@@ -170,6 +173,7 @@ void main() {
+     await beto.accept(await ana.invite());
+   });
+   tearDown(() async {
++    await server.close();
+     await homes.close();
+     await registry.close();
+     await directory.delete(recursive: true);
+@@ -441,6 +445,93 @@ void main() {
+     });
+   });
+ 
++  test('the others know at once that something changed, and nothing else',
++      () async {
++    final eva = await phone(2, 3, 'Eva');
++    await eva.createHome(_setupCode);
++    // The first time, each one brings their own name.
++    for (final phone in [ana, beto, eva]) {
++      await phone.sync();
++    }
++    final heard = {'ana': 0, 'beto': 0, 'eva': 0};
++    final raw = <int>[];
++    for (final (name, phone) in [('ana', ana), ('beto', beto), ('eva', eva)]) {
++      final listening = phone.peer.news((path, {required headers}) async {
++        final answer = await openTo(() => server)(path, headers: headers);
++        return (
++          status: answer.status,
++          body: answer.body.map((chunk) {
++            raw.addAll(chunk);
++            return chunk;
++          }),
++        );
++      }).listen((changed) {
++        if (changed) heard[name] = heard[name]! + 1;
++      });
++      addTearDown(listening.cancel);
++    }
++    await pumpEventQueue();
++    expect(news.listenerCount, 3);
++
++    await ana.save('milk', 'Leche', at: 10);
++    await ana.sync();
++    await pumpEventQueue();
++    expect(heard, {'ana': 0, 'beto': 1, 'eva': 0});
++    expect(String.fromCharCodes(raw), matches(r'^[.!]+$'));
++
++    // Finding out what it was is not news for anyone.
++    await beto.sync();
++    await ana.sync();
++    await pumpEventQueue();
++    expect(heard, {'ana': 0, 'beto': 1, 'eva': 0});
++  });
++
++  test('only phones that are in can listen, one request each', () async {
++    final open = openTo(() => server);
++    final intruder = await phone(1, 4, 'Intruso');
++    await expectLater(
++      intruder.peer.news(open).first,
++      _refusal(401, 'key'),
++    );
++    var ended = false;
++    final first = ana.peer.news(open).listen(null, onDone: () => ended = true);
++    await pumpEventQueue();
++    final second = ana.peer.news(open).listen(null);
++    await pumpEventQueue();
++    expect((ended, news.listenerCount), (true, 1));
++
++    await second.cancel();
++    await first.cancel();
++    expect(news.listenerCount, 0);
++  });
++
++  test('says that it is still there, and ends when the server stops', () async {
++    final heard = <bool>[];
++    var ended = false;
++    ana.peer
++        .news(openTo(() => server))
++        .listen(heard.add, onDone: () => ended = true);
++    await Future<void>.delayed(const Duration(milliseconds: 300));
++    expect(heard.length, greaterThan(2));
++    expect(heard, everyElement(isFalse));
++    await server.close();
++    await pumpEventQueue();
++    expect(ended, isTrue);
++  });
++
++  test('giving up while connecting leaves nothing open', () async {
++    final arrived = Completer<void>();
++    final listening = ana.peer.news((path, {required headers}) async {
++      await arrived.future;
++      return openTo(() => server)(path, headers: headers);
++    }).listen(null);
++    await pumpEventQueue();
++    await listening.cancel();
++    arrived.complete();
++    await pumpEventQueue();
++    expect(news.listenerCount, 0);
++  });
++
+   test('a phone with the wrong time is told so', () async {
+     for (final (minutes, accepted) in [(4, true), (6, false), (-6, false)]) {
+       ahead = Duration(minutes: minutes);
+diff --git a/test/household_server_test.dart b/test/household_server_test.dart
+index bf9e041..79a2883 100644
+--- a/test/household_server_test.dart
++++ b/test/household_server_test.dart
+@@ -219,6 +219,21 @@ void main() {
+     }
+   });
+ 
++  testWidgets('fits a narrow phone with large text', (tester) async {
++    for (final state in [
++      const ServerState(ServerPhase.disconnected, reason: 'key'),
++      const ServerState(ServerPhase.refused, reason: 'no_space'),
++    ]) {
++      tester.platformDispatcher.textScaleFactorTestValue = 2;
++      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
++      await open(tester, state: state);
++      tester.view.physicalSize = const Size(320, 2400);
++      await tester.pumpAndSettle();
++      expect(tester.takeException(), isNull);
++      expect(find.text('Sincronización por internet'), findsOneWidget);
++    }
++  });
++
+   testWidgets('an invite also lets into the server', (tester) async {
+     await open(tester, state: const ServerState(ServerPhase.synced));
+     final invite = await copyInvite(tester);
+diff --git a/test/server_sync_test.dart b/test/server_sync_test.dart
+index 211409e..c9a95a7 100644
+--- a/test/server_sync_test.dart
++++ b/test/server_sync_test.dart
+@@ -77,9 +77,15 @@ class _Phone {
+       firstRetry: _never,
+       longestRetry: _never,
+     ),
++    ServerOpen? listen,
+   ]) {
+-    final sync =
+-        ServerSync(database, drawings: drawings, send: send, times: times);
++    final sync = ServerSync(
++      database,
++      drawings: drawings,
++      send: send,
++      open: listen,
++      times: times,
++    );
+     addTearDown(sync.dispose);
+     return _sync = sync;
+   }
+@@ -121,6 +127,7 @@ void main() {
+   late Registry registry;
+   late HomeStore homes;
+   late HeladeraServer server;
++  late News news;
+   late _Phone ana;
+   late _Phone beto;
+ 
+@@ -144,6 +151,14 @@ void main() {
+     return _Phone(database, directory, sendTo(() => server));
+   }
+ 
++  HeladeraServer newServer() => HeladeraServer(
++        registry,
++        homes,
++        news: news,
++        setupCode: _setupCode,
++        log: (_) {},
++      );
++
+   setUpAll(() {
+     sqfliteFfiInit();
+     databaseFactory = databaseFactoryFfi;
+@@ -153,12 +168,8 @@ void main() {
+     registry =
+         await Registry.open(databaseFactoryFfi, '${root.path}/central.sqlite');
+     homes = HomeStore(Directory('${root.path}/homes'), databaseFactoryFfi);
+-    server = HeladeraServer(
+-      registry,
+-      homes,
+-      setupCode: _setupCode,
+-      log: (_) {},
+-    );
++    news = News();
++    server = newServer();
+     ana = await phone('ana');
+     beto = await phone('beto');
+     await ana.households.createHousehold('Casa', 'Ana');
+@@ -166,6 +177,7 @@ void main() {
+         .joinFromQr(await ana.households.inviteQrPayload(), 'Beto');
+   });
+   tearDown(() async {
++    await server.close();
+     await homes.close();
+     await registry.close();
+     await root.delete(recursive: true);
+@@ -376,6 +388,115 @@ void main() {
+     await _until(() => beto.asked.length > resting);
+   });
+ 
++  group('news', () {
++    /// Only news can make anything happen here.
++    const onlyNews = ServerSyncTimes(
++      afterChange: Duration(milliseconds: 10),
++      whileOpen: _never,
++      firstRetry: Duration(milliseconds: 50),
++    );
++
++    test('what one does, the others see at once', () async {
++      await connectBoth();
++      for (final phone in [ana, beto]) {
++        await phone.open(onlyNews, openTo(() => server)).refresh();
++      }
++      await _until(() => news.listenerCount == 2);
++      await ana.add('Leche', drawing: 'leche');
++      await _until(() async => (await beto.products).contains('Leche'));
++      await beto.add('Pan');
++      await _until(() async => (await ana.products).contains('Pan'));
++
++      // And then they leave each other alone.
++      await Future<void>.delayed(const Duration(milliseconds: 200));
++      final asked = (ana.asked.length, beto.asked.length);
++      await Future<void>.delayed(const Duration(milliseconds: 300));
++      expect((ana.asked.length, beto.asked.length), asked);
++    });
++
++    test('what happened while connecting is not missed', () async {
++      await connectBoth();
++      final open = openTo(() => server);
++      beto.open(onlyNews, (path, {required headers}) async {
++        // Beto has just synced, and can't hear yet.
++        await ana.add('Leche');
++        await ana.sync.sync();
++        return open(path, headers: headers);
++      });
++      await beto.sync.refresh();
++      await _until(() async => (await beto.products).contains('Leche'));
++    });
++
++    test('listens again when the server comes back', () async {
++      await connectBoth();
++      await beto.open(onlyNews, openTo(() => server)).refresh();
++      await _until(() => news.listenerCount == 1);
++      await server.close();
++      news = News();
++      server = newServer();
++      await _until(() => news.listenerCount == 1);
++      await ana.add('Leche');
++      await ana.sync.sync();
++      await _until(() async => (await beto.products).contains('Leche'));
++    });
++
++    test('notices a connection that died without saying so', () async {
++      await connectBoth();
++      var opened = 0;
++      beto.open(
++        const ServerSyncTimes(
++          afterChange: _never,
++          whileOpen: _never,
++          firstRetry: Duration(milliseconds: 20),
++          silence: Duration(milliseconds: 100),
++        ),
++        (path, {required headers}) async {
++          opened++;
++          return (status: 200, body: StreamController<List<int>>().stream);
++        },
++      );
++      await beto.sync.refresh();
++      await _until(() => opened >= 2);
++    });
++
++    test('does not listen in the background or once it is out', () async {
++      await connectBoth();
++      await beto.open(onlyNews, openTo(() => server)).refresh();
++      await _until(() => news.listenerCount == 1);
++      setForeground(foreground: false);
++      await _until(() => news.listenerCount == 0);
++      setForeground(foreground: true);
++      await _until(() => news.listenerCount == 1);
++
++      await beto.households.createHousehold('Otra', 'Beto');
++      await beto.sync.refresh();
++      await _until(() => news.listenerCount == 0);
++    });
++
++    test('without news, it still asks once in a while', () async {
++      await connectBoth();
++      var tries = 0;
++      beto.open(
++        const ServerSyncTimes(
++          afterChange: _never,
++          whileOpen: Duration(milliseconds: 30),
++          firstRetry: _never,
++          longestRetry: _never,
++        ),
++        (path, {required headers}) async {
++          tries++;
++          throw const SocketException('x');
++        },
++      );
++      await beto.sync.refresh();
++      await ana.add('Leche');
++      await ana.sync.sync();
++      await _until(() async => (await beto.products).contains('Leche'));
++      expect(tries, 1);
++      expect(beto.sync.state.phase, ServerPhase.synced);
++    });
++  });
++
+   test('joining again when it is already in changes nothing', () async {
+     await connectBoth();
+     final before = await beto.savedAboutServer;

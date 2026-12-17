@@ -1,0 +1,1850 @@
+diff --git a/design.md b/design.md
+index f578dae..a4474bd 100644
+--- a/design.md
++++ b/design.md
+@@ -931,19 +931,44 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
+ - **A phone whose clock is more than five minutes off is refused**, as between phones.
+ - Private lists don't leave the phone here either, but whoever runs the server can read
+   the shared ones: it has to, in order to merge them.
+-- The log has no names, products, keys or drawings.
++- The log has no names, products, keys, drawings or emails.
+ 
+ ### What it keeps
+ 
+ - **In each home's folder**, named after the hash of its id: the same database as a
+   phone, the drawings, and `copy-id`, the random name of this copy.
+ - **In `central.sqlite`**, who can come in:
+-  - **Homes:** their id and when they were created.
++  - **Homes:** their id and when they were created. With an owner, also which account
++    it is, their name, and their wifi secret.
++  - **Accounts:** their email and when they were created, and a fingerprint of the key of
++    each phone where they are signed in.
++  - **Sign-in codes:** the fingerprint of the last one for each email, when it was sent,
++    how many times it was tried, and how many were sent that day.
+   - **Phones:** which home and member each one is, the fingerprint of its key, and when
+     it was added, last seen (to the hour) and removed.
+   - **Invites:** the fingerprint of the code, which home and who made it, when it
+     expires, and when and with which key it was used.
+ 
++### Accounts
++
++Only who connects a household needs one. The others join with an invite.
++
++- **There are no passwords.** Whoever can read the emails sent to an address is its owner,
++  and proves it with a 6-digit code, good for 10 minutes and 5 tries. Asking for another
++  one ends the one before.
++- **Nobody can find out who has an account.** A wrong code, an expired one and one that
++  was never asked for get the same answer.
++- **Each phone has its own session**, with a key that it makes up, as with the server's
++  key. It goes in `X-Session`, apart from the key of the phone, since linking a home
++  needs both: being signed in, and being a phone of that home.
++- **Emails are limited**: one a minute and 10 a day for each address, and 20 every 10
++  minutes from each network. They cost money, and get to people who didn't ask.
++- **A home has one owner**, or none if it is from before accounts. An account can have 5.
++  The server also keeps its name and its wifi secret, to bring it back whole on another
++  phone. It can already read the shared lists, and the secret is only good on their wifi.
++- **Deleting the account deletes its homes** from the server, and ends the sync of all
++  their phones. Each one keeps its lists, and wifi sync goes on.
++
+ ### Limits
+ 
+ - Per home: 20 phones, 20 invites at once, 5,000 products and 200 MB. A full home can
+@@ -967,7 +992,11 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
+ | 3b | Connecting the home from its screen | Done |
+ | 4 | The server tells open phones that something changed | Done |
+ | 5 | Online, for our home | Ready to deploy, see `server/DEPLOY.md` |
+-| 6 | Accounts, and removing a phone | |
++| 6a | Accounts on the server | Done |
++| 6b | Signing in from the app | Next |
++| 6c | Getting a home back on another phone | |
++| 6d | Removing a phone | |
++| 6e | Google on Android | |
+ | 7 | Payments | |
+ 
+ ### In the app
+diff --git a/server/DEPLOY.md b/server/DEPLOY.md
+index 516ed9b..8b995d0 100644
+--- a/server/DEPLOY.md
++++ b/server/DEPLOY.md
+@@ -30,13 +30,23 @@ proyecto, no desde `server/`.
+    fly secrets set HELADERA_SETUP_CODE='...' --config server/fly.toml
+    ```
+ 
+-5. Subilo. La única máquina es a propósito, porque el disco es de una sola:
++5. Cuando tengas un dominio y una cuenta en el servicio de emails, agregá cómo mandar los
++   códigos para entrar:
++
++   ```sh
++   fly secrets set HELADERA_EMAIL=resend HELADERA_EMAIL_KEY='...' \
++     HELADERA_EMAIL_FROM='heladerApp <hola@tudominio.com>' --config server/fly.toml
++   ```
++
++   Nunca uses `console` en internet: muestra los códigos en el registro.
++
++6. Subilo. La única máquina es a propósito, porque el disco es de una sola:
+ 
+    ```sh
+    fly deploy . --config server/fly.toml --dockerfile server/Dockerfile --ha=false
+    ```
+ 
+-6. Abrí `https://EL-NOMBRE.fly.dev/health`. Tiene que decir `{"ok":true}`.
++7. Abrí `https://EL-NOMBRE.fly.dev/health`. Tiene que decir `{"ok":true}`.
+ 
+ ## La app
+ 
+diff --git a/server/README.md b/server/README.md
+index af2011c..8a2a31e 100644
+--- a/server/README.md
++++ b/server/README.md
+@@ -58,6 +58,11 @@ Se lee de variables de entorno:
+   caracteres. Sin él, nadie puede crearlos.
+ - `HELADERA_DATA`: la carpeta donde guarda todo. Si no, `data`.
+ - `PORT`: el puerto. Si no, `8080`.
++- `HELADERA_EMAIL`: cómo se mandan los códigos para entrar. Con `console` se muestran en
++  la ventana del servidor, solo para probar: quien los ve puede entrar como cualquiera.
++  Con `resend` se mandan con [Resend](https://resend.com), y hacen falta también
++  `HELADERA_EMAIL_KEY` y `HELADERA_EMAIL_FROM`, como `heladerApp <hola@tudominio.com>`.
++  Sin ella, nadie puede entrar con su cuenta, y lo demás anda igual.
+ - `HELADERA_ADDRESS_HEADER`: solo detrás de un intermediario, el encabezado donde escribe
+   la dirección de quien pide.
+ 
+@@ -68,7 +73,13 @@ recuperar una copia del disco. Para ponerlo en internet, mirá [DEPLOY.md](DEPLO
+ 
+ - `GET /health`: si está funcionando.
+ - `POST /homes`: crea un hogar y conecta al teléfono que lo pide. Necesita el código
+-  en `X-Setup-Code`.
++  en `X-Setup-Code`. Con una sesión en `X-Session`, el hogar queda a nombre de esa cuenta.
++- `POST /homes/link`: lo mismo para un hogar que ya existe y no es de nadie.
++- `POST /account/code`: manda un código de 6 números a un email. Sirve 10 minutos.
++- `POST /account/sign-in`: entra con ese código. La primera vez crea la cuenta.
++- `GET /account`: el email y los hogares de la cuenta.
++- `POST /account/sign-out`: cierra la sesión de ese teléfono.
++- `DELETE /account`: borra la cuenta y sus hogares. Los teléfonos no pierden nada.
+ - `POST /invites`: un código para sumar un teléfono, que sirve una vez y por un día.
+   Necesita la clave del teléfono en `Authorization: Bearer …`.
+ - `POST /invites/accept`: conecta un teléfono con ese código.
+@@ -84,7 +95,8 @@ se perdió no hace daño.
+ 
+ ## Qué guarda
+ 
+-- `central.sqlite`: los hogares, sus teléfonos y las invitaciones.
++- `central.sqlite`: los hogares, sus teléfonos y las invitaciones. También las cuentas,
++  con su email, y para cada hogar con dueño, su nombre y su secreto del wifi.
+ - `homes/`: una carpeta por hogar, con sus listas y sus dibujos. Como mucho 5.000
+   productos y 200 MB.
+ 
+diff --git a/server/bin/server.dart b/server/bin/server.dart
+index dce43f1..e1a7da9 100644
+--- a/server/bin/server.dart
++++ b/server/bin/server.dart
+@@ -44,6 +44,8 @@ Future<void> _serve(Directory data) async {
+     exit(64);
+   }
+ 
++  final emails = _emailsFrom(environment);
++
+   await data.create(recursive: true);
+   final registry = await Registry.open(
+     databaseFactoryFfi,
+@@ -57,6 +59,7 @@ Future<void> _serve(Directory data) async {
+   final heladera = HeladeraServer(
+     registry,
+     homes,
++    emails: emails,
+     setupCode: setupCode,
+     addressOf: addressHeader == null
+         ? HeladeraServer.connectionAddress
+@@ -90,6 +93,31 @@ Future<void> _serve(Directory data) async {
+   exit(0);
+ }
+ 
++/// Null when nothing says how to send them, and then nobody can sign in.
++EmailSender? _emailsFrom(Map<String, String> environment) {
++  final key = environment['HELADERA_EMAIL_KEY'];
++  final from = environment['HELADERA_EMAIL_FROM'];
++  switch (environment['HELADERA_EMAIL']) {
++    case null:
++      stdout.writeln('Sin HELADERA_EMAIL nadie puede entrar con su cuenta.');
++      return null;
++    case 'console':
++      stdout.writeln(
++        'Los códigos para entrar se muestran acá. Es solo para probar: quien los '
++        've puede entrar como cualquiera.',
++      );
++      return ConsoleEmails(stdout.writeln);
++    case 'resend' when key != null && from != null:
++      return ResendEmails(key: key, from: from);
++    default:
++      stderr.writeln(
++        'HELADERA_EMAIL puede ser console, o resend con HELADERA_EMAIL_KEY y '
++        'HELADERA_EMAIL_FROM.',
++      );
++      exit(64);
++  }
++}
++
+ /// Whether this program can work where it is, above all with SQLite. Building the
+ /// container runs it, so one that can't work is never put online.
+ Future<void> _check() async {
+diff --git a/server/lib/heladera_server.dart b/server/lib/heladera_server.dart
+index e2965ec..8776674 100644
+--- a/server/lib/heladera_server.dart
++++ b/server/lib/heladera_server.dart
+@@ -1,4 +1,7 @@
++export 'src/accounts.dart';
+ export 'src/attempt_limiter.dart';
++export 'src/central_database.dart';
++export 'src/email_sender.dart';
+ export 'src/heladera_server.dart';
+ export 'src/home_store.dart';
+ export 'src/news.dart';
+diff --git a/server/lib/src/accounts.dart b/server/lib/src/accounts.dart
+new file mode 100644
+index 0000000..eae4af3
+--- /dev/null
++++ b/server/lib/src/accounts.dart
+@@ -0,0 +1,269 @@
++import 'dart:convert';
++import 'dart:math';
++
++import 'package:sqflite_common/sqlite_api.dart';
++
++import 'central_database.dart';
++import 'refusal.dart';
++
++/// Someone who showed a valid session key.
++class SignedInAccount {
++  const SignedInAccount({required this.id, required this.email});
++
++  final String id;
++  final String email;
++}
++
++/// A home of an account, to choose it from a list.
++typedef OwnedHome = ({String id, String? name, DateTime createdAt, int phones});
++
++/// Who owns the homes. Only they need an account: the others join with an invite.
++///
++/// There are no passwords. Whoever can read the emails sent to an address is its
++/// owner, and proves it with a code each time they sign in on a phone.
++class Accounts {
++  Accounts(this._database, {DateTime Function() now = DateTime.now})
++      : _now = now;
++
++  static const codeLife = Duration(minutes: 10);
++  static const maxTries = 5;
++  static const betweenCodes = Duration(minutes: 1);
++  static const maxCodesPerDay = 10;
++  static const maxHomes = 5;
++  static const _maxSessions = 20;
++  static const _seenEvery = Duration(hours: 1);
++
++  /// Enough to catch a typo. Whether it exists, only the code tells.
++  static final _email = RegExp(r'^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$');
++
++  final Database _database;
++  final DateTime Function() _now;
++
++  /// The same address, however it was typed.
++  static String readEmail(Object? value) {
++    final email = value is String ? value.trim().toLowerCase() : '';
++    if (email.length > 254 || !_email.hasMatch(email)) {
++      throw const Refusal(400, 'email');
++    }
++    return email;
++  }
++
++  /// A new code for [email], whether it has an account or not: the answer must
++  /// not tell. [send] takes it there.
++  Future<void> sendCode(
++    String email,
++    Future<void> Function(String code) send,
++  ) async {
++    final code = '${Random.secure().nextInt(1000000)}'.padLeft(6, '0');
++    await _database.transaction((transaction) async {
++      final known = await _one(transaction, 'sign_in_code', 'email', email);
++      var dayStartedAt = known?['day_started_at'] as int? ?? _millis;
++      var sentThatDay = known?['sent_that_day'] as int? ?? 0;
++      if (_isOver(dayStartedAt, const Duration(days: 1))) {
++        dayStartedAt = _millis;
++        sentThatDay = 0;
++      }
++      if (known != null && !_isOver(known['sent_at']! as int, betweenCodes)) {
++        throw const Refusal(429, 'code_wait');
++      }
++      if (sentThatDay >= maxCodesPerDay) {
++        throw const Refusal(429, 'too_many_codes');
++      }
++      await transaction.insert(
++        'sign_in_code',
++        {
++          'email': email,
++          // Six digits can be found out from their fingerprint. What protects
++          // them is how little they last.
++          'code_hash': fingerprint(code),
++          'sent_at': _millis,
++          'tries': 0,
++          'day_started_at': dayStartedAt,
++          'sent_that_day': sentThatDay + 1,
++        },
++        conflictAlgorithm: ConflictAlgorithm.replace,
++      );
++    });
++    try {
++      await send(code);
++    } catch (_) {
++      // It can be asked for again right away.
++      await _database.update(
++        'sign_in_code',
++        {'code_hash': null, 'sent_at': 0},
++        where: 'email = ? AND code_hash = ?',
++        whereArgs: [email, fingerprint(code)],
++      );
++      rethrow;
++    }
++  }
++
++  /// Signs a phone in, creating the account the first time.
++  ///
++  /// The phone makes up its [key], so asking again with the same one is fine when
++  /// the answer gets lost. Why a code doesn't work is never said.
++  Future<SignedInAccount> signIn({
++    required String email,
++    required String code,
++    required String key,
++  }) async {
++    final account = await _database.transaction((transaction) async {
++      final known = await _withKey(transaction, key);
++      if (known != null) {
++        if (known.email == email) return known;
++        throw const Refusal(409, 'session_exists');
++      }
++      final row = await _one(transaction, 'sign_in_code', 'email', email);
++      if (row == null ||
++          row['code_hash'] == null ||
++          (row['tries']! as int) >= maxTries ||
++          _isOver(row['sent_at']! as int, codeLife)) {
++        return null;
++      }
++      if (row['code_hash'] != fingerprint(code)) {
++        await transaction.update(
++          'sign_in_code',
++          {'tries': (row['tries']! as int) + 1},
++          where: 'email = ?',
++          whereArgs: [email],
++        );
++        return null;
++      }
++      await transaction.update(
++        'sign_in_code',
++        {'code_hash': null},
++        where: 'email = ?',
++        whereArgs: [email],
++      );
++      return _openSession(transaction, email, key);
++    });
++    // Outside, or the failed try would be undone too.
++    return account ?? (throw const Refusal(403, 'sign_in_code'));
++  }
++
++  Future<SignedInAccount> _openSession(
++    Transaction transaction,
++    String email,
++    String key,
++  ) async {
++    var id =
++        (await _one(transaction, 'account', 'email', email))?['id'] as String?;
++    if (id == null) {
++      final random = Random.secure();
++      id = base64Url.encode(List.generate(18, (_) => random.nextInt(256)));
++      await transaction.insert(
++        'account',
++        {'id': id, 'email': email, 'created_at': _millis},
++      );
++    }
++    await transaction.insert('session', {
++      'key_hash': fingerprint(key),
++      'account_id': id,
++      'created_at': _millis,
++      'last_seen_at': _millis,
++    });
++    await transaction.delete(
++      'session',
++      where: 'account_id = ? AND key_hash NOT IN (SELECT key_hash FROM session '
++          'WHERE account_id = ? ORDER BY last_seen_at DESC, rowid DESC LIMIT ?)',
++      whereArgs: [id, id, _maxSessions],
++    );
++    return SignedInAccount(id: id, email: email);
++  }
++
++  /// Null when the key isn't, or is no longer, of any session.
++  Future<SignedInAccount?> withKey(String key) async {
++    final account = await _withKey(_database, key);
++    if (account != null) {
++      await _database.update(
++        'session',
++        {'last_seen_at': _millis},
++        where: 'key_hash = ? AND last_seen_at <= ?',
++        whereArgs: [fingerprint(key), _millis - _seenEvery.inMilliseconds],
++      );
++    }
++    return account;
++  }
++
++  Future<SignedInAccount?> _withKey(
++      DatabaseExecutor database, String key) async {
++    final session =
++        await _one(database, 'session', 'key_hash', fingerprint(key));
++    if (session == null) return null;
++    final account =
++        await _one(database, 'account', 'id', session['account_id']! as String);
++    return SignedInAccount(
++      id: account!['id']! as String,
++      email: account['email']! as String,
++    );
++  }
++
++  Future<void> signOut(String key) => _database.delete(
++        'session',
++        where: 'key_hash = ?',
++        whereArgs: [fingerprint(key)],
++      );
++
++  Future<List<OwnedHome>> homesOf(SignedInAccount account) async {
++    final homes = await _database.query(
++      'home',
++      where: 'owner_id = ?',
++      whereArgs: [account.id],
++      orderBy: 'created_at ASC, id ASC',
++    );
++    return [
++      for (final home in homes)
++        (
++          id: home['id']! as String,
++          name: home['name'] as String?,
++          createdAt:
++              DateTime.fromMillisecondsSinceEpoch(home['created_at']! as int),
++          phones: (await _database.query(
++            'phone',
++            columns: ['member_id'],
++            where: 'home_id = ? AND removed_at IS NULL',
++            whereArgs: [home['id']],
++          ))
++              .length,
++        ),
++    ];
++  }
++
++  /// Everything about the account, and who can come into its homes. What is in
++  /// them is deleted apart.
++  Future<void> delete(SignedInAccount account) =>
++      _database.transaction((transaction) async {
++        for (final table in ['phone', 'invite']) {
++          await transaction.delete(
++            table,
++            where: 'home_id IN (SELECT id FROM home WHERE owner_id = ?)',
++            whereArgs: [account.id],
++          );
++        }
++        for (final (table, column, value) in [
++          ('home', 'owner_id', account.id),
++          ('session', 'account_id', account.id),
++          ('sign_in_code', 'email', account.email),
++          ('account', 'id', account.id),
++        ]) {
++          await transaction
++              .delete(table, where: '$column = ?', whereArgs: [value]);
++        }
++      });
++
++  Future<Map<String, Object?>?> _one(
++    DatabaseExecutor database,
++    String table,
++    String column,
++    String value,
++  ) async {
++    final rows = await database.query(table,
++        where: '$column = ?', whereArgs: [value], limit: 1);
++    return rows.isEmpty ? null : rows.first;
++  }
++
++  bool _isOver(int since, Duration time) =>
++      _millis - since >= time.inMilliseconds;
++
++  int get _millis => _now().millisecondsSinceEpoch;
++}
+diff --git a/server/lib/src/central_database.dart b/server/lib/src/central_database.dart
+new file mode 100644
+index 0000000..ba367c9
+--- /dev/null
++++ b/server/lib/src/central_database.dart
+@@ -0,0 +1,89 @@
++import 'dart:convert';
++
++import 'package:crypto/crypto.dart';
++import 'package:sqflite_common/sqlite_api.dart';
++
++/// The database about who can come in. What is in the lists is apart, in the
++/// folder of each home.
++Future<Database> openCentralDatabase(DatabaseFactory factory, String path) =>
++    factory.openDatabase(
++      path,
++      options: OpenDatabaseOptions(
++        version: 2,
++        onCreate: (db, version) async {
++          await _createHomes(db);
++          await _addAccounts(db);
++        },
++        onUpgrade: (db, oldVersion, newVersion) async {
++          if (oldVersion < 2) await _addAccounts(db);
++        },
++      ),
++    );
++
++/// What is kept of a key or a code, so that a copy of the database opens nothing.
++String fingerprint(String secret) =>
++    sha256.convert(utf8.encode(secret)).toString();
++
++Future<void> _createHomes(Database db) async {
++  await db.execute('''
++    CREATE TABLE home (
++      id TEXT PRIMARY KEY,
++      created_at INTEGER NOT NULL
++    )
++  ''');
++  await db.execute('''
++    CREATE TABLE phone (
++      home_id TEXT NOT NULL REFERENCES home(id),
++      member_id TEXT NOT NULL,
++      key_hash TEXT NOT NULL UNIQUE,
++      added_at INTEGER NOT NULL,
++      last_seen_at INTEGER NOT NULL,
++      removed_at INTEGER,
++      PRIMARY KEY (home_id, member_id)
++    )
++  ''');
++  await db.execute('''
++    CREATE TABLE invite (
++      code_hash TEXT PRIMARY KEY,
++      home_id TEXT NOT NULL REFERENCES home(id),
++      made_by TEXT NOT NULL,
++      expires_at INTEGER NOT NULL,
++      used_at INTEGER,
++      used_by_key_hash TEXT
++    )
++  ''');
++}
++
++/// Homes from before have no owner until someone in them links an account.
++Future<void> _addAccounts(Database db) async {
++  await db.execute('''
++    CREATE TABLE account (
++      id TEXT PRIMARY KEY,
++      email TEXT NOT NULL UNIQUE,
++      created_at INTEGER NOT NULL
++    )
++  ''');
++  // One per email: asking for another one ends the one before.
++  await db.execute('''
++    CREATE TABLE sign_in_code (
++      email TEXT PRIMARY KEY,
++      code_hash TEXT,
++      sent_at INTEGER NOT NULL,
++      tries INTEGER NOT NULL,
++      day_started_at INTEGER NOT NULL,
++      sent_that_day INTEGER NOT NULL
++    )
++  ''');
++  await db.execute('''
++    CREATE TABLE session (
++      key_hash TEXT PRIMARY KEY,
++      account_id TEXT NOT NULL REFERENCES account(id),
++      created_at INTEGER NOT NULL,
++      last_seen_at INTEGER NOT NULL
++    )
++  ''');
++  await db.execute('ALTER TABLE home ADD COLUMN owner_id TEXT');
++  // To show it in the list of homes, and to bring it back whole on a new phone.
++  await db.execute('ALTER TABLE home ADD COLUMN name TEXT');
++  await db.execute('ALTER TABLE home ADD COLUMN wifi_secret TEXT');
++}
+diff --git a/server/lib/src/email_sender.dart b/server/lib/src/email_sender.dart
+new file mode 100644
+index 0000000..efb9204
+--- /dev/null
++++ b/server/lib/src/email_sender.dart
+@@ -0,0 +1,86 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++
++/// How the sign-in codes reach people.
++abstract interface class EmailSender {
++  /// Throws when it couldn't be sent.
++  Future<void> sendCode(String email, String code);
++}
++
++/// Shows the codes instead of sending them, to try it without a domain. Whoever
++/// sees them can sign in as anyone, so it is never for a server online.
++class ConsoleEmails implements EmailSender {
++  const ConsoleEmails(this._print);
++
++  final void Function(String line) _print;
++
++  @override
++  Future<void> sendCode(String email, String code) async =>
++      _print('Código para entrar: $code');
++}
++
++/// Sends a request and returns its status. Tests use their own.
++typedef PostJson = Future<int> Function(
++  Uri address,
++  Map<String, String> headers,
++  Map<String, Object?> body,
++);
++
++/// Sends them with resend.com.
++class ResendEmails implements EmailSender {
++  ResendEmails({
++    required String key,
++    required String from,
++    PostJson post = _post,
++  })  : _key = key,
++        _from = from,
++        _postJson = post;
++
++  static final _address = Uri.https('api.resend.com', '/emails');
++
++  final String _key;
++  final String _from;
++  final PostJson _postJson;
++
++  @override
++  Future<void> sendCode(String email, String code) async {
++    final status = await _postJson(
++      _address,
++      {HttpHeaders.authorizationHeader: 'Bearer $_key'},
++      {
++        'from': _from,
++        'to': [email],
++        // In the subject too, to read it without opening the email.
++        'subject': '$code es tu código para entrar a la heladerApp',
++        'text': 'Tu código para entrar a la heladerApp es $code.\n\n'
++            'Sirve por 10 minutos. Si no lo pediste vos, podés ignorar este '
++            'mensaje: sin el código nadie puede entrar.\n',
++      },
++    );
++    if (status < 200 || status >= 300) {
++      throw HttpException('The email service answered $status');
++    }
++  }
++
++  static Future<int> _post(
++    Uri address,
++    Map<String, String> headers,
++    Map<String, Object?> body,
++  ) async {
++    final client = HttpClient()
++      ..connectionTimeout = const Duration(seconds: 10);
++    try {
++      final request = await client.postUrl(address);
++      headers.forEach(request.headers.set);
++      request.headers.contentType = ContentType.json;
++      request.write(jsonEncode(body));
++      final response =
++          await request.close().timeout(const Duration(seconds: 15));
++      await response.drain<void>();
++      return response.statusCode;
++    } finally {
++      client.close(force: true);
++    }
++  }
++}
+diff --git a/server/lib/src/heladera_server.dart b/server/lib/src/heladera_server.dart
+index 77a2343..b1f0982 100644
+--- a/server/lib/src/heladera_server.dart
++++ b/server/lib/src/heladera_server.dart
+@@ -6,7 +6,9 @@ import 'package:crypto/crypto.dart';
+ import 'package:heladera_sync/heladera_sync.dart';
+ import 'package:shelf/shelf.dart';
+ 
++import 'accounts.dart';
+ import 'attempt_limiter.dart';
++import 'email_sender.dart';
+ import 'home_store.dart';
+ import 'news.dart';
+ import 'refusal.dart';
+@@ -14,21 +16,25 @@ import 'registry.dart';
+ 
+ /// Answers the phones. It knows nothing of ports or certificates.
+ class HeladeraServer {
+-  /// Without a [setupCode] nobody can create homes.
++  /// Without a [setupCode] nobody can create homes, and without [emails] nobody
++  /// can sign in.
+   HeladeraServer(
+     this._registry,
+     this._homes, {
+     News? news,
++    EmailSender? emails,
+     String? setupCode,
+     String Function(Request request) addressOf = connectionAddress,
+     void Function(String line) log = _toStandardOutput,
+     DateTime Function() now = DateTime.now,
+   })  : _news = news ?? News(),
++        _emails = emails,
+         _setupCode = setupCode,
+         _addressOf = addressOf,
+         _log = log,
+         _now = now,
+-        _limiter = AttemptLimiter(now: now);
++        _limiter = AttemptLimiter(now: now),
++        _codesSent = AttemptLimiter(now: now);
+ 
+   static const _maxBodyBytes = 4 * 1024;
+ 
+@@ -44,12 +50,16 @@ class HeladeraServer {
+   final Registry _registry;
+   final HomeStore _homes;
+   final News _news;
++  final EmailSender? _emails;
+   final String? _setupCode;
+   final String Function(Request request) _addressOf;
+   final void Function(String line) _log;
+   final DateTime Function() _now;
+   final AttemptLimiter _limiter;
+ 
++  /// Sending emails costs money, and people who didn't ask get them.
++  final AttemptLimiter _codesSent;
++
+   /// Ends what never ends by itself, so that the server can stop.
+   Future<void> close() => _news.close();
+ 
+@@ -76,6 +86,9 @@ class HeladeraServer {
+     if (path == '/sync' || path.startsWith('/sync/')) {
+       return _sync(request, path);
+     }
++    if (path == '/account' || path.startsWith('/account/')) {
++      return _account(request, path);
++    }
+     switch ((request.method, path)) {
+       case ('GET', '/health'):
+         await _registry.check();
+@@ -95,9 +108,19 @@ class HeladeraServer {
+           homeId: homeId,
+           memberId: _id(data, 'member_id'),
+           key: _key(data),
++          // Versions from before accounts don't say whose it is.
++          ownership: request.headers[_sessionHeader] == null
++              ? null
++              : await _ownership(request, data),
+         );
+         return _json(200, {'home_id': homeId});
+ 
++      case ('POST', '/homes/link'):
++        final data = await _read(request);
++        final phone = await _phone(request);
++        await _registry.linkHome(phone, await _ownership(request, data));
++        return _json(200, {'home_id': phone.homeId});
++
+       case ('POST', '/invites'):
+         final invite = await _registry.createInvite(await _phone(request));
+         return _json(200, {
+@@ -124,6 +147,81 @@ class HeladeraServer {
+     }
+   }
+ 
++  /// Signing in, and what only the owner of a home can do.
++  Future<Response> _account(Request request, String path) async {
++    final accounts = _registry.accounts;
++    switch ((request.method, path)) {
++      case ('POST', '/account/code'):
++        final email = Accounts.readEmail((await _read(request))['email']);
++        final emails = _emails ?? (throw const Refusal(503, 'email_service'));
++        final address = _addressOf(request);
++        if (_codesSent.isBlocked(address)) {
++          throw const Refusal(429, 'too_many_attempts');
++        }
++        await accounts.sendCode(email, (code) async {
++          _codesSent.addFailure(address);
++          try {
++            await emails.sendCode(email, code);
++          } catch (error) {
++            // It may quote the address.
++            _log('Email: ${error.runtimeType}');
++            throw const Refusal(503, 'email_service');
++          }
++        });
++        return _json(200, const {});
++
++      case ('POST', '/account/sign-in'):
++        final data = await _read(request);
++        final email = Accounts.readEmail(data['email']);
++        final code = data['code'];
++        if (code is! String) throw const Refusal(400, 'code');
++        final account = await _withCode(
++          request,
++          () => accounts.signIn(
++            email: email,
++            // Some people copy it with spaces.
++            code: code.replaceAll(RegExp(r'\s'), ''),
++            key: _key(data),
++          ),
++        );
++        return _json(200, {'email': account.email});
++
++      case ('GET', '/account'):
++        final account = await _signedIn(request);
++        return _json(200, {
++          'email': account.email,
++          'homes': [
++            for (final home in await accounts.homesOf(account))
++              {
++                'id': home.id,
++                'name': home.name,
++                'created_at': home.createdAt.millisecondsSinceEpoch,
++                'phones': home.phones,
++              },
++          ],
++        });
++
++      case ('POST', '/account/sign-out'):
++        await _signedIn(request);
++        await accounts.signOut(request.headers[_sessionHeader]!);
++        return _json(200, const {});
++
++      case ('DELETE', '/account'):
++        final account = await _signedIn(request);
++        final homes = await accounts.homesOf(account);
++        // First who can come in, so that nobody puts back what is deleted.
++        await accounts.delete(account);
++        for (final home in homes) {
++          _news.closeHome(home.id);
++          await _homes.delete(home.id);
++        }
++        return _json(200, const {});
++
++      default:
++        throw const Refusal(404, 'not_found');
++    }
++  }
++
+   /// What phones ask each other, asked to the server.
+   Future<Response> _sync(Request request, String path) async {
+     final phone = await _phone(request);
+@@ -221,13 +319,39 @@ class HeladeraServer {
+     try {
+       return await check();
+     } on Refusal catch (refusal) {
+-      if (refusal.reason case 'setup_code' || 'invite_unknown') {
++      if (refusal.reason
++          case 'setup_code' || 'invite_unknown' || 'sign_in_code') {
+         _limiter.addFailure(address);
+       }
+       rethrow;
+     }
+   }
+ 
++  /// Apart from the key of the phone, as some requests need both.
++  static const _sessionHeader = 'x-session';
++
++  Future<SignedInAccount> _signedIn(Request request) async {
++    final key = request.headers[_sessionHeader];
++    final account = key == null ? null : await _registry.accounts.withKey(key);
++    return account ?? (throw const Refusal(401, 'session'));
++  }
++
++  Future<HomeOwnership> _ownership(
++    Request request,
++    Map<String, Object?> data,
++  ) async {
++    final account = await _signedIn(request);
++    final name = data['name'];
++    if (name is! String || name.trim().isEmpty || name.length > 200) {
++      throw const Refusal(400, 'name');
++    }
++    return HomeOwnership(
++      account: account,
++      name: name.trim(),
++      wifiSecret: _secret(data, 'wifi_secret'),
++    );
++  }
++
+   Future<ConnectedPhone> _phone(Request request) async {
+     const scheme = 'Bearer ';
+     final header = request.headers['authorization'] ?? '';
+@@ -266,14 +390,17 @@ class HeladeraServer {
+ 
+   /// The phone makes up its own key, so it can ask again when an answer gets
+   /// lost. It has to be impossible to guess.
+-  String _key(Map<String, Object?> data) {
++  String _key(Map<String, Object?> data) => _secret(data, 'key');
++
++  /// 32 random bytes.
++  String _secret(Map<String, Object?> data, String field) {
+     try {
+-      final key = data['key']! as String;
+-      if (base64Url.decode(key).length == 32) return key;
++      final secret = data[field]! as String;
++      if (base64Url.decode(secret).length == 32) return secret;
+     } on Object {
+       // Refused below.
+     }
+-    throw const Refusal(400, 'key');
++    throw Refusal(400, field);
+   }
+ 
+   /// Comparing fingerprints takes the same time however close the code is.
+diff --git a/server/lib/src/home_store.dart b/server/lib/src/home_store.dart
+index 8fcca42..ee75e9e 100644
+--- a/server/lib/src/home_store.dart
++++ b/server/lib/src/home_store.dart
+@@ -64,6 +64,25 @@ class HomeStore {
+     }
+   }
+ 
++  /// Deletes the lists of a home. Nobody can be let into it any more, but someone
++  /// may still be in the middle of something.
++  Future<void> delete(String homeId) async {
++    if (_open[homeId] case final opening?) {
++      final home = await opening;
++      for (var i = 0; i < 500 && home._users > 0; i++) {
++        await Future<void>.delayed(const Duration(milliseconds: 10));
++      }
++      await _close(homeId, home);
++    }
++    await _closing[homeId];
++    final folder = _folderOf(homeId);
++    if (await folder.exists()) await folder.delete(recursive: true);
++  }
++
++  Directory _folderOf(String homeId) => Directory(
++        path.join(_root.path, sha256.convert(utf8.encode(homeId)).toString()),
++      );
++
+   int get openCount => _open.length;
+ 
+   /// Closes the homes that nobody has used for a while.
+@@ -98,9 +117,7 @@ class HomeStore {
+ 
+   Future<Home> _openHome(String homeId) async {
+     await _closing[homeId];
+-    final folder = Directory(
+-      path.join(_root.path, sha256.convert(utf8.encode(homeId)).toString()),
+-    );
++    final folder = _folderOf(homeId);
+     await folder.create(recursive: true);
+     final file = File(path.join(folder.path, 'heladera.sqlite'));
+     final isNew = !await file.exists();
+diff --git a/server/lib/src/news.dart b/server/lib/src/news.dart
+index 4f081d1..5d7b21c 100644
+--- a/server/lib/src/news.dart
++++ b/server/lib/src/news.dart
+@@ -57,6 +57,13 @@ class News {
+     }
+   }
+ 
++  /// For a home that no longer exists.
++  void closeHome(String homeId) {
++    for (final listener in [...?_homes.remove(homeId)?.values]) {
++      unawaited(listener.close());
++    }
++  }
++
+   Future<void> close() async {
+     _heartbeat.cancel();
+     final listeners = [
+diff --git a/server/lib/src/registry.dart b/server/lib/src/registry.dart
+index f8cb41f..11a0747 100644
+--- a/server/lib/src/registry.dart
++++ b/server/lib/src/registry.dart
+@@ -1,11 +1,28 @@
+ import 'dart:convert';
+ import 'dart:math';
+ 
+-import 'package:crypto/crypto.dart';
+ import 'package:sqflite_common/sqlite_api.dart';
+ 
++import 'accounts.dart';
++import 'central_database.dart';
+ import 'refusal.dart';
+ 
++/// Whose a home is, and what its owner needs to bring it back on a new phone.
++class HomeOwnership {
++  const HomeOwnership({
++    required this.account,
++    required this.name,
++    required this.wifiSecret,
++  });
++
++  final SignedInAccount account;
++  final String name;
++
++  /// What phones of the home use to sync over wifi. It is only good on their own
++  /// network, and the server can already read the shared lists.
++  final String wifiSecret;
++}
++
+ /// A phone that showed a valid key.
+ class ConnectedPhone {
+   const ConnectedPhone({required this.homeId, required this.memberId});
+@@ -35,43 +52,10 @@ class Registry {
+     String path, {
+     DateTime Function() now = DateTime.now,
+   }) async =>
+-      Registry(
+-        await factory.openDatabase(
+-          path,
+-          options: OpenDatabaseOptions(version: 1, onCreate: _create),
+-        ),
+-        now: now,
+-      );
++      Registry(await openCentralDatabase(factory, path), now: now);
+ 
+-  static Future<void> _create(Database db, int version) async {
+-    await db.execute('''
+-      CREATE TABLE home (
+-        id TEXT PRIMARY KEY,
+-        created_at INTEGER NOT NULL
+-      )
+-    ''');
+-    await db.execute('''
+-      CREATE TABLE phone (
+-        home_id TEXT NOT NULL REFERENCES home(id),
+-        member_id TEXT NOT NULL,
+-        key_hash TEXT NOT NULL UNIQUE,
+-        added_at INTEGER NOT NULL,
+-        last_seen_at INTEGER NOT NULL,
+-        removed_at INTEGER,
+-        PRIMARY KEY (home_id, member_id)
+-      )
+-    ''');
+-    await db.execute('''
+-      CREATE TABLE invite (
+-        code_hash TEXT PRIMARY KEY,
+-        home_id TEXT NOT NULL REFERENCES home(id),
+-        made_by TEXT NOT NULL,
+-        expires_at INTEGER NOT NULL,
+-        used_at INTEGER,
+-        used_by_key_hash TEXT
+-      )
+-    ''');
+-  }
++  /// The people who own the homes.
++  late final accounts = Accounts(_database, now: _now);
+ 
+   Future<void> close() => _database.close();
+ 
+@@ -84,6 +68,7 @@ class Registry {
+     required String homeId,
+     required String memberId,
+     required String key,
++    HomeOwnership? ownership,
+   }) =>
+       _database.transaction((transaction) async {
+         final homes = await transaction.query(
+@@ -93,13 +78,63 @@ class Registry {
+           limit: 1,
+         );
+         if (homes.isNotEmpty) {
+-          if (await _isConnected(transaction, homeId, memberId, key)) return;
+-          throw const Refusal(409, 'home_exists');
++          if (!await _isConnected(transaction, homeId, memberId, key)) {
++            throw const Refusal(409, 'home_exists');
++          }
++        } else {
++          await transaction
++              .insert('home', {'id': homeId, 'created_at': _millis});
++          await _addPhone(transaction, homeId, memberId, key);
+         }
+-        await transaction.insert('home', {'id': homeId, 'created_at': _millis});
+-        await _addPhone(transaction, homeId, memberId, key);
++        if (ownership != null) await _own(transaction, homeId, ownership);
+       });
+ 
++  /// Gives the home of [phone] an owner, if it has none.
++  Future<void> linkHome(ConnectedPhone phone, HomeOwnership ownership) =>
++      _database.transaction(
++        (transaction) => _own(transaction, phone.homeId, ownership),
++      );
++
++  Future<void> _own(
++    Transaction transaction,
++    String homeId,
++    HomeOwnership ownership,
++  ) async {
++    final account = ownership.account.id;
++    final home = (await transaction.query(
++      'home',
++      where: 'id = ?',
++      whereArgs: [homeId],
++      limit: 1,
++    ))
++        .single;
++    final owner = home['owner_id'];
++    if (owner != null && owner != account) {
++      throw const Refusal(409, 'home_owned');
++    }
++    if (owner == null) {
++      final owned = await transaction.query(
++        'home',
++        columns: ['id'],
++        where: 'owner_id = ?',
++        whereArgs: [account],
++      );
++      if (owned.length >= Accounts.maxHomes) {
++        throw const Refusal(403, 'too_many_homes');
++      }
++    }
++    await transaction.update(
++      'home',
++      {
++        'owner_id': account,
++        'name': ownership.name,
++        'wifi_secret': ownership.wifiSecret,
++      },
++      where: 'id = ?',
++      whereArgs: [homeId],
++    );
++  }
++
+   /// A code that lets one more phone into the home of [phone].
+   Future<({String code, DateTime expiresAt})> createInvite(
+     ConnectedPhone phone,
+@@ -111,7 +146,7 @@ class Registry {
+     final expiresAt = _now().add(inviteLife);
+     await _database.transaction((transaction) async {
+       await transaction.insert('invite', {
+-        'code_hash': _fingerprint(code),
++        'code_hash': fingerprint(code),
+         'home_id': phone.homeId,
+         'made_by': phone.memberId,
+         'expires_at': expiresAt.millisecondsSinceEpoch,
+@@ -134,7 +169,7 @@ class Registry {
+     required String key,
+   }) =>
+       _database.transaction((transaction) async {
+-        final codeHash = _fingerprint(code);
++        final codeHash = fingerprint(code);
+         final invites = await transaction.query(
+           'invite',
+           where: 'code_hash = ?',
+@@ -147,7 +182,7 @@ class Registry {
+         final isConnected =
+             await _isConnected(transaction, homeId, memberId, key);
+         if (invite['used_at'] != null) {
+-          if (isConnected && invite['used_by_key_hash'] == _fingerprint(key)) {
++          if (isConnected && invite['used_by_key_hash'] == fingerprint(key)) {
+             return homeId;
+           }
+           throw const Refusal(410, 'invite_used');
+@@ -160,7 +195,7 @@ class Registry {
+         await _addPhone(transaction, homeId, memberId, key);
+         await transaction.update(
+           'invite',
+-          {'used_at': _millis, 'used_by_key_hash': _fingerprint(key)},
++          {'used_at': _millis, 'used_by_key_hash': fingerprint(key)},
+           where: 'code_hash = ?',
+           whereArgs: [codeHash],
+         );
+@@ -172,7 +207,7 @@ class Registry {
+     final rows = await _database.query(
+       'phone',
+       where: 'key_hash = ? AND removed_at IS NULL',
+-      whereArgs: [_fingerprint(key)],
++      whereArgs: [fingerprint(key)],
+       limit: 1,
+     );
+     if (rows.isEmpty) return null;
+@@ -183,7 +218,7 @@ class Registry {
+         'phone',
+         {'last_seen_at': _millis},
+         where: 'key_hash = ?',
+-        whereArgs: [_fingerprint(key)],
++        whereArgs: [fingerprint(key)],
+       );
+     }
+     return ConnectedPhone(
+@@ -210,7 +245,7 @@ class Registry {
+       'phone',
+       where: 'home_id = ? AND member_id = ? AND key_hash = ? '
+           'AND removed_at IS NULL',
+-      whereArgs: [homeId, memberId, _fingerprint(key)],
++      whereArgs: [homeId, memberId, fingerprint(key)],
+       limit: 1,
+     );
+     return rows.isNotEmpty;
+@@ -227,7 +262,7 @@ class Registry {
+       'phone',
+       where: '(home_id = ? AND member_id = ? AND removed_at IS NULL) '
+           'OR key_hash = ?',
+-      whereArgs: [homeId, memberId, _fingerprint(key)],
++      whereArgs: [homeId, memberId, fingerprint(key)],
+       limit: 1,
+     );
+     if (taken.isNotEmpty) throw const Refusal(409, 'phone_exists');
+@@ -243,7 +278,7 @@ class Registry {
+         {
+           'home_id': homeId,
+           'member_id': memberId,
+-          'key_hash': _fingerprint(key),
++          'key_hash': fingerprint(key),
+           'added_at': _millis,
+           'last_seen_at': _millis,
+           'removed_at': null,
+@@ -252,7 +287,4 @@ class Registry {
+   }
+ 
+   int get _millis => _now().millisecondsSinceEpoch;
+-
+-  static String _fingerprint(String secret) =>
+-      sha256.convert(utf8.encode(secret)).toString();
+ }
+diff --git a/server/test/accounts_test.dart b/server/test/accounts_test.dart
+new file mode 100644
+index 0000000..f553d59
+--- /dev/null
++++ b/server/test/accounts_test.dart
+@@ -0,0 +1,561 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:heladera_server/heladera_server.dart';
++import 'package:heladera_server/testing.dart';
++import 'package:heladera_sync/heladera_sync.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:test/test.dart';
++
++import 'pretend_phone.dart';
++
++const _setupCode = 'a-long-setup-code';
++const _ana = 'ana@example.com';
++
++String _uuid(int number) =>
++    '00000000-0000-4000-8000-${'$number'.padLeft(12, '0')}';
++
++String _key(int number) => base64UrlEncode(List.filled(32, number));
++
++typedef _Answer = ({int status, Map<String, Object?> data});
++
++/// Keeps the emails instead of sending them.
++class _Mailbox implements EmailSender {
++  final List<(String, String)> sent = [];
++  bool works = true;
++
++  @override
++  Future<void> sendCode(String email, String code) async {
++    if (!works) throw HttpException('could not write to $email');
++    sent.add((email, code));
++  }
++
++  String get lastCode => sent.last.$2;
++}
++
++void main() {
++  late Directory directory;
++  late Registry registry;
++  late HomeStore homes;
++  late News news;
++  late _Mailbox mailbox;
++  late HeladeraServer server;
++  late Duration ahead;
++  late String address;
++  late List<String> log;
++
++  DateTime now() => DateTime.now().add(ahead);
++
++  setUpAll(sqfliteFfiInit);
++  setUp(() async {
++    directory = await Directory.systemTemp.createTemp('accounts-');
++    ahead = Duration.zero;
++    address = 'casa';
++    log = [];
++    mailbox = _Mailbox();
++    registry = await Registry.open(
++      databaseFactoryFfi,
++      '${directory.path}/central.sqlite',
++      now: now,
++    );
++    homes = HomeStore(Directory('${directory.path}/homes'), databaseFactoryFfi);
++    news = News();
++    server = HeladeraServer(
++      registry,
++      homes,
++      news: news,
++      emails: mailbox,
++      setupCode: _setupCode,
++      addressOf: (_) => address,
++      log: log.add,
++      now: now,
++    );
++  });
++  tearDown(() async {
++    await server.close();
++    await homes.close();
++    await registry.close();
++    await directory.delete(recursive: true);
++  });
++
++  Future<_Answer> ask(
++    String method,
++    String path, {
++    Map<String, Object?> data = const {},
++    Map<String, String> headers = const {},
++  }) async {
++    final answer = await sendTo(() => server)(
++      method,
++      path,
++      headers: headers,
++      body: utf8.encode(jsonEncode(data)),
++    );
++    return (
++      status: answer.status,
++      data: jsonDecode(utf8.decode(answer.body)) as Map<String, Object?>,
++    );
++  }
++
++  Future<_Answer> askCode([String email = _ana]) =>
++      ask('POST', '/account/code', data: {'email': email});
++
++  Future<_Answer> enter(String code, {String email = _ana, int key = 1}) => ask(
++        'POST',
++        '/account/sign-in',
++        data: {'email': email, 'code': code, 'key': _key(key)},
++      );
++
++  Map<String, String> session(int key) => {'X-Session': _key(key)};
++
++  /// Signs in with the email, on a phone with its own session key.
++  Future<void> signIn({String email = _ana, int key = 1}) async {
++    ahead += Accounts.betweenCodes;
++    expect((await askCode(email)).status, 200);
++    expect(
++      (await enter(mailbox.lastCode, email: email, key: key)).status,
++      200,
++    );
++  }
++
++  Future<_Answer> createHome(int number, {int? session}) => ask(
++        'POST',
++        '/homes',
++        data: {
++          'home_id': _uuid(number),
++          'member_id': _uuid(100 + number),
++          'key': _key(100 + number),
++          if (session != null) ...{
++            'name': 'Casa $number',
++            'wifi_secret': _key(200),
++          },
++        },
++        headers: {
++          'X-Setup-Code': _setupCode,
++          if (session != null) 'X-Session': _key(session),
++        },
++      );
++
++  Future<_Answer> linkHome(int number, {required int session}) => ask(
++        'POST',
++        '/homes/link',
++        data: {'name': 'Casa $number', 'wifi_secret': _key(200)},
++        headers: {
++          'Authorization': 'Bearer ${_key(100 + number)}',
++          'X-Session': _key(session),
++        },
++      );
++
++  Future<List<Object?>> homeNames(int key) async => [
++        for (final home in (await ask(
++          'GET',
++          '/account',
++          headers: session(key),
++        ))
++            .data['homes']! as List)
++          (home as Map)['name'],
++      ];
++
++  void expectRefusal(_Answer answer, int status, String reason) =>
++      expect((answer.status, answer.data['error']), (status, reason));
++
++  test('signing in with a code creates the account the first time', () async {
++    expect((await askCode(' Ana@Example.com ')).status, 200);
++    final (to, code) = mailbox.sent.single;
++    expect(to, _ana);
++    expect(code, matches(r'^\d{6}$'));
++    // As some people paste it.
++    final entered = await enter('${code.substring(0, 3)} ${code.substring(3)}');
++    expect((entered.status, entered.data['email']), (200, _ana));
++
++    final account = await ask('GET', '/account', headers: session(1));
++    expect(account.data, {'email': _ana, 'homes': <Object?>[]});
++
++    // On another phone it is the same account.
++    await createHome(1, session: 1);
++    await signIn(key: 2);
++    expect(await homeNames(2), ['Casa 1']);
++  });
++
++  test('losing the answer is fine, but a code is for one phone', () async {
++    await askCode();
++    final code = mailbox.lastCode;
++    await enter(code);
++    expect((await enter(code)).status, 200);
++    expectRefusal(await enter(code, key: 2), 403, 'sign_in_code');
++    // A session is not for someone else's account either.
++    await askCode('beto@example.com');
++    expectRefusal(
++      await enter(mailbox.lastCode, email: 'beto@example.com'),
++      409,
++      'session_exists',
++    );
++  });
++
++  test('a code lasts ten minutes, and only the last one works', () async {
++    await askCode();
++    final first = mailbox.lastCode;
++    expectRefusal(await askCode(), 429, 'code_wait');
++    ahead = const Duration(minutes: 1);
++    await askCode();
++    final second = mailbox.lastCode;
++    if (first != second) {
++      expectRefusal(await enter(first), 403, 'sign_in_code');
++    }
++    ahead = const Duration(minutes: 11);
++    expectRefusal(await enter(second), 403, 'sign_in_code');
++    await askCode();
++    ahead += const Duration(minutes: 9);
++    expect((await enter(mailbox.lastCode)).status, 200);
++  });
++
++  test('a code can be tried five times', () async {
++    await askCode();
++    final right = mailbox.lastCode;
++    final wrong = right == '000000' ? '111111' : '000000';
++    for (var i = 0; i < Accounts.maxTries; i++) {
++      expectRefusal(await enter(wrong), 403, 'sign_in_code');
++    }
++    expectRefusal(await enter(right), 403, 'sign_in_code');
++  });
++
++  test('guessing from many emails blocks that address', () async {
++    for (var i = 0; i < AttemptLimiter.maxFailures; i++) {
++      await enter('000000', email: '$i@example.com');
++    }
++    await askCode();
++    expectRefusal(await enter(mailbox.lastCode), 429, 'too_many_attempts');
++    address = 'trabajo';
++    expect((await enter(mailbox.lastCode)).status, 200);
++  });
++
++  test('nobody gets too many emails, nor can anyone send too many', () async {
++    for (var i = 0; i < Accounts.maxCodesPerDay; i++) {
++      expect((await askCode()).status, 200);
++      ahead += const Duration(minutes: 20);
++    }
++    expectRefusal(await askCode(), 429, 'too_many_codes');
++    ahead += const Duration(hours: 24);
++    expect((await askCode()).status, 200);
++
++    ahead += const Duration(hours: 1);
++    final before = mailbox.sent.length;
++    for (var i = 0; i < 50; i++) {
++      await askCode('$i@example.com');
++    }
++    expect(mailbox.sent.length - before, AttemptLimiter.maxFailures);
++  });
++
++  test('never says whether an account exists', () async {
++    await signIn();
++    ahead += const Duration(hours: 1);
++    final answers = [
++      for (final email in [_ana, 'nobody@example.com'])
++        [await askCode(email), await enter('x', email: email, key: 9)],
++    ];
++    expect('${answers.first}', '${answers.last}');
++    // Not even without asking for a code first.
++    expectRefusal(
++      await enter('000000', email: 'other@example.com', key: 9),
++      403,
++      'sign_in_code',
++    );
++  });
++
++  test('an email that could not be sent can be asked again at once', () async {
++    mailbox.works = false;
++    expectRefusal(await askCode(), 503, 'email_service');
++    mailbox.works = true;
++    expect((await askCode()).status, 200);
++    expect((await enter(mailbox.lastCode)).status, 200);
++
++    // Without a way to send them, the rest of the server still works.
++    server =
++        HeladeraServer(registry, homes, setupCode: _setupCode, log: log.add);
++    expectRefusal(await askCode('beto@example.com'), 503, 'email_service');
++    expect((await createHome(1)).status, 200);
++  });
++
++  test('strange emails are refused', () async {
++    for (final email in [
++      '',
++      'ana',
++      'ana@example',
++      'ana@@example.com',
++      'ana@example.com, beto@example.com',
++      'ana@example.com\nBcc: beto@example.com',
++      '${'a' * 250}@example.com',
++    ]) {
++      expectRefusal(await askCode(email), 400, 'email');
++    }
++    expect(mailbox.sent, isEmpty);
++  });
++
++  test('a home belongs to whoever connected it', () async {
++    await signIn();
++    await signIn(email: 'beto@example.com', key: 2);
++    expect((await createHome(1, session: 1)).status, 200);
++    // Again, as if the answer got lost.
++    expect((await createHome(1, session: 1)).status, 200);
++    expect(await homeNames(1), ['Casa 1']);
++    expect(await homeNames(2), isEmpty);
++    expectRefusal(await linkHome(1, session: 2), 409, 'home_owned');
++    expectRefusal(await createHome(2, session: 9), 401, 'session');
++  });
++
++  test('a home from before accounts can be linked, once', () async {
++    await signIn();
++    await signIn(email: 'beto@example.com', key: 2);
++    expect((await createHome(1)).status, 200);
++    expect((await linkHome(1, session: 1)).status, 200);
++    expect((await linkHome(1, session: 1)).status, 200);
++    expect(await homeNames(1), ['Casa 1']);
++    expectRefusal(await linkHome(1, session: 2), 409, 'home_owned');
++    // Being signed in is not enough: it has to be a phone of the home.
++    expectRefusal(await linkHome(3, session: 1), 401, 'key');
++  });
++
++  test('an account has up to five homes', () async {
++    await signIn();
++    for (var i = 1; i <= Accounts.maxHomes; i++) {
++      expect((await createHome(i, session: 1)).status, 200);
++    }
++    expectRefusal(await createHome(6, session: 1), 403, 'too_many_homes');
++    // Nothing was left halfway, so it still works without an account.
++    expect((await createHome(6)).status, 200);
++    expectRefusal(await linkHome(6, session: 1), 403, 'too_many_homes');
++    expect((await linkHome(5, session: 1)).status, 200);
++  });
++
++  test('signing out is for one phone, and the home goes on', () async {
++    await signIn();
++    await signIn(key: 2);
++    await createHome(1, session: 1);
++    expect(
++      (await ask('POST', '/account/sign-out', headers: session(1))).status,
++      200,
++    );
++    expectRefusal(
++      await ask('GET', '/account', headers: session(1)),
++      401,
++      'session',
++    );
++    expect(await homeNames(2), ['Casa 1']);
++    final invite = await ask(
++      'POST',
++      '/invites',
++      headers: {'Authorization': 'Bearer ${_key(101)}'},
++    );
++    expect(invite.status, 200);
++  });
++
++  test('only the latest sessions of an account are kept', () async {
++    for (var i = 1; i <= 21; i++) {
++      ahead += const Duration(hours: 3);
++      await signIn(key: i);
++    }
++    expectRefusal(
++      await ask('GET', '/account', headers: session(1)),
++      401,
++      'session',
++    );
++    for (final key in [2, 21]) {
++      expect(
++        (await ask('GET', '/account', headers: session(key))).status,
++        200,
++      );
++    }
++  });
++
++  group('deleting the account', () {
++    Future<PretendPhone> phone(int home, int member, String name) async {
++      final phone = await PretendPhone.inHome(
++        _uuid(home),
++        Directory('${directory.path}/$name'),
++        databaseFactoryFfi,
++        sendTo(() => server),
++        memberId: _uuid(member),
++        name: name,
++      );
++      addTearDown(phone.database.database.close);
++      return phone;
++    }
++
++    test('erases its homes from the server, and nothing else', () async {
++      await signIn();
++      final ana = await phone(1, 1, 'Ana');
++      final beto = await phone(1, 2, 'Beto');
++      final eva = await phone(2, 3, 'Eva');
++      await ana.createHome(_setupCode);
++      await beto.accept(await ana.invite());
++      await eva.createHome(_setupCode);
++      await ask(
++        'POST',
++        '/homes/link',
++        data: {'name': 'Casa', 'wifi_secret': _key(200)},
++        headers: {'Authorization': 'Bearer ${ana.key}', ...session(1)},
++      );
++      await ana.save('milk', 'Leche', at: 1);
++      await eva.save('wine', 'Vino', at: 1);
++      for (final phone in [ana, beto, eva]) {
++        await phone.sync();
++      }
++      var ended = false;
++      final listening = beto.peer
++          .news(openTo(() => server))
++          .listen(null, onDone: () => ended = true);
++      addTearDown(listening.cancel);
++      final folder = Directory('${directory.path}/homes');
++      expect(folder.listSync(), hasLength(2));
++
++      expect(
++        (await ask('DELETE', '/account', headers: session(1))).status,
++        200,
++      );
++      expect(folder.listSync(), hasLength(1));
++      await pumpEventQueue();
++      expect(ended, isTrue);
++      for (final phone in [ana, beto]) {
++        await expectLater(
++          phone.sync(),
++          throwsA(
++            isA<ServerRefusal>()
++                .having((refusal) => refusal.reason, 'reason', 'key'),
++          ),
++        );
++        // What they have stays with them.
++        expect((await phone.products).keys, ['Leche']);
++      }
++      await eva.sync();
++
++      // It is as if it had never been there.
++      expectRefusal(
++        await ask('GET', '/account', headers: session(1)),
++        401,
++        'session',
++      );
++      final files = [
++        for (final file in directory.listSync().whereType<File>())
++          latin1.decode(file.readAsBytesSync()),
++      ].join();
++      expect(files, contains(_uuid(2)));
++      await signIn(key: 5);
++      expect(await homeNames(5), isEmpty);
++      // And the home can be connected again.
++      expect((await createHome(1, session: 5)).status, 200);
++    });
++
++    test('waits for a sync that is halfway', () async {
++      await signIn();
++      await createHome(1, session: 1);
++      var finished = false;
++      final syncing = homes.use(_uuid(1), (home) async {
++        await Future<void>.delayed(const Duration(milliseconds: 200));
++        await home.negotiate('x', {
++          'since': 0,
++          'changes': <Object?>[],
++          'image_hashes': <Object?>[],
++        });
++        finished = true;
++      });
++      await pumpEventQueue();
++      await ask('DELETE', '/account', headers: session(1));
++      expect(finished, isTrue);
++      await syncing;
++      expect(Directory('${directory.path}/homes').listSync(), isEmpty);
++    });
++  });
++
++  test('the homes from before accounts are still there after updating',
++      () async {
++    final path = '${directory.path}/old.sqlite';
++    final old = await databaseFactoryFfi.openDatabase(
++      path,
++      options: OpenDatabaseOptions(
++        version: 1,
++        onCreate: (db, _) async {
++          for (final table in [
++            'home (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)',
++            'phone (home_id TEXT NOT NULL REFERENCES home(id), '
++                'member_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, '
++                'added_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, '
++                'removed_at INTEGER, PRIMARY KEY (home_id, member_id))',
++            'invite (code_hash TEXT PRIMARY KEY, '
++                'home_id TEXT NOT NULL REFERENCES home(id), '
++                'made_by TEXT NOT NULL, expires_at INTEGER NOT NULL, '
++                'used_at INTEGER, used_by_key_hash TEXT)',
++          ]) {
++            await db.execute('CREATE TABLE $table');
++          }
++          await db.insert('home', {'id': _uuid(1), 'created_at': 1});
++          await db.insert('phone', {
++            'home_id': _uuid(1),
++            'member_id': _uuid(101),
++            'key_hash': fingerprint(_key(101)),
++            'added_at': 1,
++            'last_seen_at': 1,
++          });
++        },
++      ),
++    );
++    await old.close();
++    await registry.close();
++    registry = await Registry.open(databaseFactoryFfi, path, now: now);
++    server = HeladeraServer(
++      registry,
++      homes,
++      emails: mailbox,
++      log: log.add,
++      now: now,
++    );
++    await signIn();
++    expect((await linkHome(1, session: 1)).status, 200);
++    expect(await homeNames(1), ['Casa 1']);
++  });
++
++  test('no emails, codes or session keys in the log', () async {
++    await signIn();
++    await createHome(1, session: 1);
++    await ask('GET', '/account', headers: session(1));
++    mailbox.works = false;
++    await askCode('beto@example.com');
++    await askCode('not an email');
++    final text = log.join('\n');
++    expect(text, contains('POST /account/sign-in 200'));
++    expect(text, contains('Email: HttpException'));
++    for (final secret in [
++      'example.com',
++      mailbox.lastCode,
++      _key(1),
++      _key(200)
++    ]) {
++      expect(text, isNot(contains(secret)));
++    }
++  });
++
++  test('sends the code with the email service', () async {
++    final requests = <(Uri, Map<String, String>, Map<String, Object?>)>[];
++    var status = 200;
++    final emails = ResendEmails(
++      key: 'secret',
++      from: 'heladerApp <hola@example.com>',
++      post: (address, headers, body) async {
++        requests.add((address, headers, body));
++        return status;
++      },
++    );
++    await emails.sendCode(_ana, '012345');
++    final (to, headers, body) = requests.single;
++    expect(to.scheme, 'https');
++    expect(headers['authorization'], 'Bearer secret');
++    expect(body['to'], [_ana]);
++    expect(body['from'], 'heladerApp <hola@example.com>');
++    expect(body['subject'], contains('012345'));
++    expect(body['text'], contains('012345'));
++
++    status = 422;
++    await expectLater(
++      emails.sendCode(_ana, '012345'),
++      throwsA(isA<HttpException>()),
++    );
++  });
++}
+diff --git a/server/test/heladera_server_test.dart b/server/test/heladera_server_test.dart
+index fbdd668..0e361fe 100644
+--- a/server/test/heladera_server_test.dart
++++ b/server/test/heladera_server_test.dart
+@@ -356,10 +356,8 @@ void main() {
+       time = start.add(wait);
+       await invite();
+       await registry.close();
+-      final database = await databaseFactoryFfi.openDatabase(
+-        databasePath,
+-        options: OpenDatabaseOptions(version: 1),
+-      );
++      final database =
++          await openCentralDatabase(databaseFactoryFfi, databasePath);
+       final phone = (await database.query('phone')).single;
+       await database.close();
+       registry = await Registry.open(
+diff --git a/server/test/real_server_test.dart b/server/test/real_server_test.dart
+index f4d2fdd..a78d8f5 100644
+--- a/server/test/real_server_test.dart
++++ b/server/test/real_server_test.dart
+@@ -26,6 +26,7 @@ class _Server {
+   static Future<_Server> start(
+     Directory data, {
+     String setupCode = _setupCode,
++    String? emails,
+   }) async {
+     final process = await Process.start(
+       _dart,
+@@ -34,6 +35,7 @@ class _Server {
+         'HELADERA_DATA': data.path,
+         'HELADERA_SETUP_CODE': setupCode,
+         'PORT': '0',
++        if (emails != null) 'HELADERA_EMAIL': emails,
+       },
+     );
+     // Whatever happens in the test, it doesn't stay open.
+@@ -146,6 +148,44 @@ void main() {
+     );
+   });
+ 
++  test('signs in with the code that it shows', () async {
++    final server = await _Server.start(data, emails: 'console');
++    Future<int> post(String path, Map<String, Object?> data) async {
++      final request = await client.postUrl(server.address.resolve(path));
++      request.write(jsonEncode(data));
++      final response = await request.close();
++      await response.drain<void>();
++      return response.statusCode;
++    }
++
++    const email = 'ana@example.com';
++    expect(await post('/account/code', {'email': email}), 200);
++    String? code;
++    for (var i = 0; i < 200 && code == null; i++) {
++      await Future<void>.delayed(const Duration(milliseconds: 10));
++      code = RegExp(r'Código para entrar: (\d{6})')
++          .firstMatch(server.output)
++          ?.group(1);
++    }
++    final key = base64UrlEncode(List.filled(32, 1));
++    expect(
++      await post(
++        '/account/sign-in',
++        {'email': email, 'code': code, 'key': key},
++      ),
++      200,
++    );
++    expect(server.output, isNot(contains(email)));
++    expect(await server.stop(), 0, reason: server.output);
++  });
++
++  test('does not start if it is not clear how to send emails', () async {
++    await expectLater(
++      _Server.start(data, emails: 'resend'),
++      throwsA(contains('HELADERA_EMAIL_KEY')),
++    );
++  });
++
+   test('two phones share a list, and it is still there after restarting',
+       () async {
+     final server = await _Server.start(data);
