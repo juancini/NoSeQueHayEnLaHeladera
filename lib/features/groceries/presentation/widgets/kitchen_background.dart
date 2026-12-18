@@ -179,12 +179,43 @@ class _KitchenBackgroundState extends State<KitchenBackground> {
   Size? _cachedSize;
   List<KitchenIconPlacement> _cachedLayout = const [];
 
+  /// The background never changes, but a phone draws it all again on every frame
+  /// of any animation over it: dozens of icons, a fade over them and thousands of
+  /// grains of paper. So it is drawn once into a picture, and that is shown.
+  final _picture = SnapshotController();
+
+  /// Icons that are still being read, and would be missing from the picture.
+  int _reading = 0;
+
+  @override
+  void dispose() {
+    _picture.dispose();
+    super.dispose();
+  }
+
   List<KitchenIconPlacement> _layoutFor(Size size) {
     if (_cachedSize != size) {
       _cachedSize = size;
       _cachedLayout = buildKitchenIconLayout(size);
+      // The picture from before is of another size.
+      _picture.allowSnapshotting = false;
+      _takePicture();
     }
     return _cachedLayout;
+  }
+
+  /// Once the frame is drawn, and if there is nothing left to wait for.
+  void _takePicture() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _reading == 0) _picture.allowSnapshotting = true;
+    });
+  }
+
+  void _startReading() => _reading++;
+
+  void _finishReading() {
+    _reading--;
+    if (_reading == 0) _takePicture();
   }
 
   @override
@@ -196,7 +227,7 @@ class _KitchenBackgroundState extends State<KitchenBackground> {
       builder: (context, constraints) {
         final size = Size(constraints.maxWidth, constraints.maxHeight);
         final placements = _layoutFor(size);
-        return Stack(
+        final background = Stack(
           fit: StackFit.expand,
           children: [
             Positioned.fill(
@@ -246,6 +277,10 @@ class _KitchenBackgroundState extends State<KitchenBackground> {
                                 placement.asset,
                                 width: placement.size,
                                 height: placement.size,
+                                placeholderBuilder: (_) => _Reading(
+                                  onStart: _startReading,
+                                  onEnd: _finishReading,
+                                ),
                               ),
                             ),
                           ),
@@ -265,12 +300,48 @@ class _KitchenBackgroundState extends State<KitchenBackground> {
                 ),
               ),
             ),
+          ],
+        );
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: SnapshotWidget(controller: _picture, child: background),
+            ),
             widget.child,
           ],
         );
       },
     );
   }
+}
+
+/// Stands for an icon while it is being read.
+class _Reading extends StatefulWidget {
+  const _Reading({required this.onStart, required this.onEnd});
+
+  final VoidCallback onStart;
+  final VoidCallback onEnd;
+
+  @override
+  State<_Reading> createState() => _ReadingState();
+}
+
+class _ReadingState extends State<_Reading> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onStart();
+  }
+
+  @override
+  void dispose() {
+    widget.onEnd();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
 class _EllipticalGradientTransform extends GradientTransform {

@@ -47,6 +47,55 @@ void main() {
     expect(tapped, isTrue);
   });
 
+  testWidgets('is drawn once into a picture, and again for another size',
+      (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: KitchenBackground(child: SizedBox.expand()),
+      ),
+    );
+    // The transitions of the pages use this widget too, around everything.
+    SnapshotController picture() => tester
+        .widget<SnapshotWidget>(
+          find.descendant(
+            of: find.byType(KitchenBackground),
+            matching: find.byType(SnapshotWidget),
+          ),
+        )
+        .controller;
+
+    /// The icons are read for real, apart from the clock of the test.
+    Future<void> readIcons() async {
+      for (var i = 0; i < 100 && !picture().allowSnapshotting; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+    }
+
+    await readIcons();
+    expect(picture().allowSnapshotting, isTrue);
+
+    var taken = 0;
+    picture().addListener(() => taken++);
+    // A keyboard doesn't change its size, so it stays as it is.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+    expect(taken, 0);
+
+    tester.view.physicalSize = const Size(844, 390);
+    await tester.pump();
+    await readIcons();
+    // The one from before was let go, and another one taken.
+    expect(taken, 2);
+    expect(picture().allowSnapshotting, isTrue);
+  });
+
   test('layout is deterministic and keeps the required gap between icons', () {
     const size = Size(390, 844);
     final firstLayout = buildKitchenIconLayout(size);

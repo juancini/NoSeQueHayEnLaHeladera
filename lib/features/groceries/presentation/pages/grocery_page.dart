@@ -65,10 +65,13 @@ class _GroceryPageState extends ConsumerState<GroceryPage> {
       await (hasHousehold ? _addList(canShare: true) : _openHousehold());
       return;
     }
+    // Flutter asks for the sheet again on every frame while the keyboard opens.
+    // Giving it the same one, nothing inside is rebuilt.
+    final sheet = AddProductSheet(list: list);
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => AddProductSheet(list: list),
+      builder: (_) => sheet,
     );
   }
 
@@ -245,6 +248,9 @@ class _GroceryPageState extends ConsumerState<GroceryPage> {
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.dark,
         child: Scaffold(
+          // Nothing is typed on this page. Without this, it would be laid out and
+          // drawn again on every frame while a keyboard opens over it.
+          resizeToAvoidBottomInset: false,
           body: SafeArea(
             bottom: false,
             child: Column(

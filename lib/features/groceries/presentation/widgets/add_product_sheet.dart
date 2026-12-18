@@ -78,13 +78,7 @@ class _AddProductSheetState extends ConsumerState<AddProductSheet> {
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          24,
-          20,
-          MediaQuery.viewInsetsOf(context).bottom + 24,
-        ),
+  Widget build(BuildContext context) => _AboveKeyboard(
         child: Form(
           key: _formKey,
           child: Column(
@@ -175,5 +169,24 @@ class _AddProductSheetState extends ConsumerState<AddProductSheet> {
             ],
           ),
         ),
+      );
+}
+
+/// Keeps [child] over the keyboard. Only this is rebuilt while it opens: the form
+/// inside stays as it was.
+class _AboveKeyboard extends StatelessWidget {
+  const _AboveKeyboard({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          24,
+          20,
+          MediaQuery.viewInsetsOf(context).bottom + 24,
+        ),
+        child: child,
       );
 }

@@ -444,6 +444,9 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark,
       child: Scaffold(
+        // It makes room for the keyboard only for its own fields. Behind a window
+        // with a keyboard, it stays as it is.
+        resizeToAvoidBottomInset: ModalRoute.of(context)?.isCurrent ?? true,
         body: SafeArea(
           bottom: false,
           child: Column(

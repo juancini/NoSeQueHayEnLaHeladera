@@ -922,6 +922,23 @@ Discovery must not bypass response signature verification or household checks.
 - Drawings are read and checked against their hash once per launch, since
   checking thousands for every sync takes seconds.
 
+## Smoothness while a keyboard opens
+
+Android moves the keyboard in step with the app, so whatever the app does on each frame of
+that animation slows the keyboard down too.
+
+- **The background is drawn once**, into a picture (`SnapshotWidget`), and again only when
+  the size of the screen changes. It has dozens of icons, a fade over them and thousands of
+  grains of paper, which were drawn again on every frame of any animation.
+- **Pages where nothing is typed don't make room for the keyboard**
+  (`resizeToAvoidBottomInset: false`), or they would be laid out again on every frame,
+  behind whatever is being typed in. **Tu hogar** does it only for its own fields.
+- **The sheet to add a product is moved, not rebuilt.** A new page with a keyboard over it
+  should do the same: read `MediaQuery.viewInsetsOf` in a small widget around the rest.
+
+To measure it on a phone, use a profile or release build (`flutter run --profile`): a debug
+build is several times slower whatever the app does.
+
 ## 16. Server (in progress)
 
 For homes with the paid plan, so they sync from anywhere. The app only uses it when it

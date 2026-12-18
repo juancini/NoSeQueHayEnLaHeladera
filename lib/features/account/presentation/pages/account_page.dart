@@ -41,6 +41,8 @@ class _AccountPageState extends ConsumerState<AccountPage> {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark,
       child: Scaffold(
+        // Nothing is typed here, and it shouldn't be redone behind a keyboard.
+        resizeToAvoidBottomInset: false,
         body: SafeArea(
           bottom: false,
           child: Column(

@@ -329,6 +329,36 @@ void main() {
     }
   });
 
+  testWidgets('a keyboard rising over the page redoes almost nothing',
+      (tester) async {
+    await _pump(tester, _Lists([shared, gifts]));
+    await _tap(tester, find.text('Agregar'));
+    final page = tester.getSize(find.byType(NotebookPage));
+
+    final rebuilt = <Type>{};
+    debugOnRebuildDirtyWidget =
+        (element, _) => rebuilt.add(element.widget.runtimeType);
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
+    for (var i = 1; i <= 10; i++) {
+      tester.view.viewInsets = FakeViewPadding(bottom: i * 30);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    debugOnRebuildDirtyWidget = null;
+
+    // The page behind stays as it was, and so does the form over it.
+    expect(tester.getSize(find.byType(NotebookPage)), page);
+    expect(
+      rebuilt.map((type) => '$type'),
+      isNot(anyOf(contains('ProductTile'), contains('TextFormField'))),
+    );
+    // But the sheet did move up.
+    expect(
+      tester.getBottomLeft(find.text('Agregar producto')).dy,
+      lessThan(800 - 300),
+    );
+    tester.view.resetViewInsets();
+  });
+
   testWidgets('the color of the paper is chosen and changed', (tester) async {
     Color paper() =>
         tester.widget<NotebookPage>(find.byType(NotebookPage)).paper;

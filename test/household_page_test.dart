@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -228,6 +229,50 @@ void main() {
     expect(find.text('Sincronizar ahora'), findsOneWidget);
     expect(find.text('Opciones manuales'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('makes room for a keyboard only for its own fields',
+      (tester) async {
+    final repository = _HouseholdRepository()
+      ..household = const Household(id: 'home-id', name: 'Casa');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          householdRepositoryProvider.overrideWithValue(repository),
+          currentHouseholdProvider.overrideWith((ref) => repository.current()),
+          remindersProvider.overrideWith(
+            (ref) => Stream.value(const <ReminderSchedule>[]),
+          ),
+        ],
+        child: const MaterialApp(home: HouseholdPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    double height() => tester.getSize(find.byType(ListView)).height;
+    Future<void> keyboard(double size) async {
+      tester.view.viewInsets = FakeViewPadding(bottom: size);
+      await tester.pumpAndSettle();
+    }
+
+    addTearDown(tester.view.resetViewInsets);
+    final whole = height();
+    await keyboard(600);
+    expect(height(), lessThan(whole));
+    await keyboard(0);
+
+    // Behind a window, it stays as it is.
+    unawaited(
+      showDialog<void>(
+        context: tester.element(find.byType(HouseholdPage)),
+        builder: (_) => const AlertDialog(content: TextField()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await keyboard(600);
+    expect(
+      tester.getSize(find.byType(ListView, skipOffstage: false)).height,
+      whole,
+    );
   });
 
   testWidgets('pasted invite requires household confirmation before joining',
