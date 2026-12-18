@@ -129,6 +129,10 @@ An app that remembers for you what needs to be bought for the house!
 ### Non-functional
  
 - Its id is `com.heladerapp`, on Android and iOS. It can't change once it is published.
+- On the phone it is **HeladerApp**, with a happy fridge that is a placeholder until there
+  is a logo. The drawing is `assets/icon/icon.svg`, and `assets/icon/play-store-512.png`
+  is the one for Google Play. A new logo replaces the `ic_launcher*` and `ic_notification`
+  files in `android/app/src/main/res`, and the `AppIcon` ones in `ios/`.
 - Android first, iOS later (sisters have iPhones). Flutter, one codebase. iOS is on hold
   until there is a paid Apple account and a Mac, which can also be rented by the minute.
   Its code stays, so nothing new may depend on Android alone.

@@ -169,7 +169,7 @@ class _HeladeraAppState extends ConsumerState<HeladeraApp>
     );
     return MaterialApp(
       navigatorKey: _navigatorKey,
-      title: 'La heladera',
+      title: 'HeladerApp',
       debugShowCheckedModeBanner: false,
       theme: theme,
       // Computers scroll by dragging too.

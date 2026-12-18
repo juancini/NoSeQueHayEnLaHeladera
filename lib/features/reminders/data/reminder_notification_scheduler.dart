@@ -114,7 +114,8 @@ class ReminderNotificationScheduler {
     tz.setLocalLocation(_location!);
     final initialized = await _plugin.initialize(
       const InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        // Android only draws its shape: the icon of the app would be a square.
+        android: AndroidInitializationSettings('ic_notification'),
         iOS: DarwinInitializationSettings(
           requestAlertPermission: false,
           requestSoundPermission: false,
