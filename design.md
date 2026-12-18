@@ -1004,8 +1004,9 @@ So that a new phone also gets the private lists back. Only if their owner asks f
   the other phones would think that it got lost, as after restoring a backup, and would
   save it again. All of them keep their lists.
 - **Signing out stops it, and the key stays** on the phone, which has the lists anyway. The
-  same person can go on without the code, and another account never gets them. Deleting the
-  account forgets the key.
+  same person can go on without the code. Another account doesn't get them by itself: the
+  screen names the lists and the account before saving, and if someone else was saving
+  them, asks first. Deleting the account forgets the key.
 - **On the screen** it is **Mis listas privadas**, in Tu hogar. It only shows to who can
   use it, nothing is saved until they ask, and the code can be seen again at any time.
 - **Only for accounts with a home here**, up to 50 MB, until there are payments. Getting

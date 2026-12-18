@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/cafe_theme.dart';
 import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
+import '../../../lists/presentation/providers/list_providers.dart';
 import '../../../sync/data/account_sync.dart';
 import '../../../sync/presentation/providers/sync_providers.dart';
 import '../../../sync/presentation/widgets/sync_status_box.dart';
@@ -41,7 +42,23 @@ class _VaultSectionState extends ConsumerState<VaultSection> {
   void _say(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
+  /// Signing out leaves the private lists on the phone. Whoever signs in after
+  /// that shouldn't save the ones of someone else without noticing.
+  Future<bool> _areMine() async {
+    final another = await widget.vault.savedByAnother();
+    if (another == null) return true;
+    if (!mounted) return false;
+    return _confirm(
+      title: '¿Son tuyas?',
+      text: 'Las listas privadas de este teléfono se guardaban en otra cuenta: '
+          '$another.\n\nSi seguís, van a quedar también en la tuya. Y para '
+          'volver a guardarlas en la otra, va a hacer falta su código.',
+      action: 'Guardarlas en la mía',
+    );
+  }
+
   Future<void> _turnOn({bool replace = false}) async {
+    if (!await _areMine() || !mounted) return;
     if (!await _do(() => widget.vault.turnOn(replace: replace))) return;
     await _showCode(isNew: true);
   }
@@ -53,6 +70,7 @@ class _VaultSectionState extends ConsumerState<VaultSection> {
   }
 
   Future<void> _unlock() async {
+    if (!await _areMine() || !mounted) return;
     if (!await askForRecoveryCode(context, widget.vault) || !mounted) return;
     // If it got cut off halfway, the box says so.
     if (widget.vault.state.phase == VaultPhase.saved) {
@@ -134,6 +152,14 @@ class _VaultSectionState extends ConsumerState<VaultSection> {
           loading: () => widget.vault.state,
           error: (_, __) => widget.vault.state,
         );
+    final here = ref.watch(listsProvider).when(
+          data: (lists) => [
+            for (final list in lists)
+              if (list.isPrivate) list.name,
+          ],
+          loading: () => const <String>[],
+          error: (_, __) => const <String>[],
+        );
     final isOff = state.phase == VaultPhase.off;
     final hasOthers = account.hasVault ?? false;
     final canSave = account.homes?.isNotEmpty ?? false;
@@ -151,8 +177,9 @@ class _VaultSectionState extends ConsumerState<VaultSection> {
             const SizedBox(height: 12),
           ],
           ...switch (state.phase) {
-            VaultPhase.locked => _buildRecover(),
-            VaultPhase.off => hasOthers ? _buildRecover() : _buildOff(),
+            VaultPhase.locked => _buildRecover(here),
+            VaultPhase.off =>
+              hasOthers ? _buildRecover(here) : _buildOff(here, account.email!),
             _ => _buildOn(),
           },
         ],
@@ -177,12 +204,16 @@ class _VaultSectionState extends ConsumerState<VaultSection> {
     );
   }
 
-  List<Widget> _buildOff() => [
+  List<Widget> _buildOff(List<String> here, String email) => [
         const Text(
           'Solo están en este teléfono. Si las guardás en tu cuenta, podés '
           'recuperarlas en otro.\n\nVan cifradas: nadie más puede leerlas, ni '
           'siquiera quien maneja el servidor.',
         ),
+        if (here.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text('En la cuenta $email se guardarían: ${here.join(', ')}.'),
+        ],
         const SizedBox(height: 12),
         CafeButton(
           icon: Icons.lock,
@@ -193,11 +224,14 @@ class _VaultSectionState extends ConsumerState<VaultSection> {
         ),
       ];
 
-  List<Widget> _buildRecover() => [
-        const Text(
-          'Hay listas privadas guardadas en tu cuenta. Para traerlas hace falta '
-          'tu código de recuperación. Las que ya tengas en este teléfono se '
-          'guardan con esas.',
+  List<Widget> _buildRecover(List<String> here) => [
+        Text(
+          [
+            'Hay listas privadas guardadas en tu cuenta. Para traerlas hace '
+                'falta tu código de recuperación.',
+            if (here.isNotEmpty)
+              'Las de este teléfono se guardan con esas: ${here.join(', ')}.',
+          ].join('\n\n'),
         ),
         const SizedBox(height: 12),
         CafeButton(

@@ -507,15 +507,19 @@ void main() {
     await ana.vault.sync();
     expect(ana.asked, isEmpty);
 
-    // Someone else's account never gets them.
+    // Someone else's account doesn't get them, and the screen can warn them.
+    expect(await ana.vault.savedByAnother(), _ana);
     await signIn(ana, 'eva@example.com');
+    expect(await ana.vault.savedByAnother(), _ana);
     expect(ana.vault.state.phase, VaultPhase.off);
     expect(ana.asked, isNot(contains('PUT /account/vault')));
     await ana.account.signOut();
 
     await signIn(ana);
     expect(ana.vault.state.phase, VaultPhase.saved);
+    expect(await ana.vault.savedByAnother(), isNull);
     final fresh = await another('new');
+    expect(await fresh.vault.savedByAnother(), isNull);
     await fresh.vault.unlock((await ana.vault.recoveryCode)!);
     expect((await fresh.private)['Regalos'], hasLength(2));
   });

@@ -135,6 +135,13 @@ class VaultSync with WidgetsBindingObserver {
   Future<String?> get recoveryCode =>
       _database.readLocalState(VaultStore.keyName);
 
+  /// The email of someone else who was saving the private lists of this phone in
+  /// their account, and may not want them in this one. Null if nobody was.
+  Future<String?> savedByAnother() async {
+    final email = await _database.readLocalState(_emailName);
+    return email == (await _account.signedIn())?.email ? null : email;
+  }
+
   /// Starts saving the private lists, with a new key. Throws [VaultExists] if
   /// there are some in the account already, unless they have to be replaced.
   ///

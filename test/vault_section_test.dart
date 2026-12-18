@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:heladera_sync/heladera_sync.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shopping_list.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/lists/presentation/providers/list_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/account_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/vault/data/vault_key.dart';
@@ -23,6 +25,10 @@ class _Vault implements VaultSync {
   /// Thrown by the next request, if any.
   Object? problem;
   int lists = 2;
+  String? another;
+
+  @override
+  Future<String?> savedByAnother() async => another;
 
   @override
   VaultState state;
@@ -73,6 +79,7 @@ void main() {
     WidgetTester tester, {
     VaultState state = const VaultState(VaultPhase.off),
     AccountState account = covered,
+    List<ShoppingList> lists = const [],
   }) async {
     tester.view
       ..physicalSize = const Size(420, 900)
@@ -85,6 +92,7 @@ void main() {
         overrides: [
           accountStateProvider.overrideWith((ref) => Stream.value(account)),
           vaultSyncProvider.overrideWithValue(vault),
+          listsProvider.overrideWith((ref) => Stream.value(lists)),
         ],
         child: MaterialApp(
           home: Scaffold(
@@ -205,6 +213,56 @@ void main() {
     await tester.pumpAndSettle();
     expect(vault.calls, ['turn off']);
     expect(find.text('Guardar mis listas'), findsOneWidget);
+  });
+
+  testWidgets('says which lists go to which account', (tester) async {
+    const lists = [
+      ShoppingList(
+        id: '1',
+        householdId: 'home',
+        name: 'Súper',
+        color: ListColor.pink,
+        restocks: true,
+      ),
+      ShoppingList(
+        id: '2',
+        householdId: null,
+        name: 'Regalos',
+        color: ListColor.mint,
+        restocks: true,
+      ),
+    ];
+    await open(tester, lists: lists);
+    expect(
+      find.text('En la cuenta ana@example.com se guardarían: Regalos.'),
+      findsOneWidget,
+    );
+    await open(tester, lists: lists, account: withLists);
+    expect(find.textContaining('con esas: Regalos.'), findsOneWidget);
+    await open(tester);
+    expect(find.textContaining('se guardarían'), findsNothing);
+  });
+
+  testWidgets('the lists of someone else are not saved without asking',
+      (tester) async {
+    for (final (account, button) in [
+      (covered, 'Guardar mis listas'),
+      (withLists, 'Recuperar mis listas'),
+    ]) {
+      final vault = await open(tester, account: account);
+      vault.another = 'eva@example.com';
+      await tap(tester, button);
+      expect(find.text('¿Son tuyas?'), findsOneWidget);
+      expect(find.textContaining('eva@example.com'), findsOneWidget);
+      await tap(tester, 'Cancelar');
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(vault.calls, isEmpty);
+
+      await tap(tester, button);
+      await tap(tester, 'Guardarlas en la mía');
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(vault.calls, account == covered ? ['turn on'] : isEmpty);
+    }
   });
 
   testWidgets('only shows to who can use it, and says how it is going',
