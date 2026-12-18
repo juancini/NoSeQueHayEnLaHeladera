@@ -13,6 +13,7 @@ import 'home_store.dart';
 import 'news.dart';
 import 'refusal.dart';
 import 'registry.dart';
+import 'vaults.dart';
 
 /// Answers the phones. It knows nothing of ports or certificates.
 class HeladeraServer {
@@ -43,6 +44,9 @@ class HeladeraServer {
   static const _maxImageBytes = 10 * 1024 * 1024;
   static const _clockTolerance = Duration(minutes: 5);
   static final _imagePath = RegExp(r'^/sync/images/([0-9a-f]{64})$');
+  static final _vaultPath =
+      RegExp(r'^/account/vault(?:/drawings/([0-9a-f]{64}))?$');
+  static final _vaultDrawing = RegExp(r'^[0-9a-f]{64}$');
   static final _uuid = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
   );
@@ -76,7 +80,8 @@ class HeladeraServer {
     }
     // Not which drawing: the same one has the same name in every home.
     final path = '/${request.url.path}'
-        .replaceFirst(RegExp(r'^/sync/images/.*'), '/sync/images');
+        .replaceFirst(RegExp(r'^/sync/images/.*'), '/sync/images')
+        .replaceFirst(RegExp(r'/drawings/.*'), '/drawings');
     _log('${request.method} $path ${response.statusCode}');
     return response;
   }
@@ -202,6 +207,7 @@ class HeladeraServer {
         final account = await _signedIn(request);
         return _json(200, {
           'email': account.email,
+          'has_vault': await _registry.vaults.has(account),
           'homes': [
             for (final home in await accounts.homesOf(account))
               {
@@ -229,10 +235,81 @@ class HeladeraServer {
         }
         return _json(200, const {});
 
+      case _ when _vaultPath.hasMatch(path):
+        return _vault(request, path);
+
       default:
         throw const Refusal(404, 'not_found');
     }
   }
+
+  /// The private lists of the account, which the server can't read.
+  Future<Response> _vault(Request request, String path) async {
+    final vaults = _registry.vaults;
+    final account = await _signedIn(request);
+    final drawing = _vaultPath.firstMatch(path)?.group(1);
+    switch (request.method) {
+      case 'GET' when drawing != null:
+        final bytes = await vaults.drawing(account, drawing);
+        if (bytes == null) throw const Refusal(404, 'not_found');
+        return Response.ok(
+          bytes,
+          headers: {'content-type': 'application/octet-stream'},
+        );
+
+      case 'PUT' when drawing != null:
+        final bytes = await _readBytes(request, _maxImageBytes);
+        await vaults.saveDrawing(account, drawing, bytes);
+        return _json(200, const {});
+
+      case 'GET':
+        final vault = await vaults.read(
+          account,
+          known: request.url.queryParameters['known'],
+        );
+        return _json(200, {
+          'version': vault.version,
+          'data': vault.data,
+          'erased': vault.isErased,
+        });
+
+      case 'PUT':
+        // Between the phones of one person the newest change wins too.
+        _checkClock(request);
+        final body = await _read(request, Vaults.maxDataLength * 2);
+        if (body
+            case {
+              'base': final String? base,
+              'data': final String data,
+              'drawings': final List<Object?> drawings,
+            } when drawings.every(_isVaultDrawing)) {
+          if (data.length > Vaults.maxDataLength) {
+            throw const Refusal(403, 'vault_full');
+          }
+          final saved = await vaults.write(
+            account,
+            base: base,
+            data: data,
+            drawings: drawings.cast<String>().toSet(),
+          );
+          return _json(
+            200,
+            {'version': saved.version, 'missing': saved.missing},
+          );
+        }
+        throw const Refusal(400, 'vault');
+
+      case 'DELETE':
+        await vaults.erase(account);
+        return _json(200, const {});
+
+      default:
+        throw const Refusal(404, 'not_found');
+    }
+  }
+
+  static bool _isVaultDrawing(Object? name) =>
+      name is String && _vaultDrawing.hasMatch(name);
 
   /// What phones ask each other, asked to the server.
   Future<Response> _sync(Request request, String path) async {

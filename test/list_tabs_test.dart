@@ -95,12 +95,12 @@ class _Lists implements ListRepository {
       ]);
 
   @override
-  Future<void> shareList(String id) async => _set([
-        for (final list in _lists)
-          list.id == id
-              ? _list(id, household: 'home', restocks: list.restocks)
-              : list,
-      ]);
+  Future<ShoppingList> shareList(String id) async {
+    final private = _lists.firstWhere((list) => list.id == id);
+    final shared = _list(id, household: 'home', restocks: private.restocks);
+    _set([for (final list in _lists) list.id == id ? shared : list]);
+    return shared;
+  }
 
   @override
   Future<void> deleteList(String id) async =>

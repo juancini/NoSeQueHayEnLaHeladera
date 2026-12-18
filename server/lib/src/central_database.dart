@@ -9,13 +9,15 @@ Future<Database> openCentralDatabase(DatabaseFactory factory, String path) =>
     factory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 2,
+        version: 3,
         onCreate: (db, version) async {
           await _createHomes(db);
           await _addAccounts(db);
+          await _addVaults(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) await _addAccounts(db);
+          if (oldVersion < 3) await _addVaults(db);
         },
       ),
     );
@@ -86,4 +88,28 @@ Future<void> _addAccounts(Database db) async {
   // To show it in the list of homes, and to bring it back whole on a new phone.
   await db.execute('ALTER TABLE home ADD COLUMN name TEXT');
   await db.execute('ALTER TABLE home ADD COLUMN wifi_secret TEXT');
+}
+
+/// The private lists of each account. They arrive encrypted, so it is only known
+/// how much they take.
+Future<void> _addVaults(Database db) async {
+  // Without `data` it was erased.
+  await db.execute('''
+    CREATE TABLE vault (
+      account_id TEXT PRIMARY KEY REFERENCES account(id),
+      version TEXT NOT NULL,
+      data TEXT,
+      updated_at INTEGER NOT NULL
+    )
+  ''');
+  await db.execute('''
+    CREATE TABLE vault_drawing (
+      account_id TEXT NOT NULL REFERENCES account(id),
+      name TEXT NOT NULL,
+      data TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      added_at INTEGER NOT NULL,
+      PRIMARY KEY (account_id, name)
+    )
+  ''');
 }

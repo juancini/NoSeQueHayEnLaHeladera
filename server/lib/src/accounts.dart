@@ -242,6 +242,8 @@ class Accounts {
         }
         for (final (table, column, value) in [
           ('home', 'owner_id', account.id),
+          ('vault', 'account_id', account.id),
+          ('vault_drawing', 'account_id', account.id),
           ('session', 'account_id', account.id),
           ('sign_in_code', 'email', account.email),
           ('account', 'id', account.id),

@@ -84,6 +84,9 @@ recuperar una copia del disco. Para ponerlo en internet, mirá [DEPLOY.md](DEPLO
 - `POST /account/code`: manda un código de 6 números a un email. Sirve 10 minutos.
 - `POST /account/sign-in`: entra con ese código. La primera vez crea la cuenta.
 - `GET /account`: el email y los hogares de la cuenta.
+- `GET`, `PUT` y `DELETE /account/vault`: las listas privadas de la cuenta, cifradas por el
+  teléfono. El servidor no puede leerlas: solo se niega a pisar una versión que ese
+  teléfono no vio. Los dibujos van aparte, en `/account/vault/drawings/…`.
 - `POST /account/sign-out`: cierra la sesión de ese teléfono.
 - `DELETE /account`: borra la cuenta y sus hogares. Los teléfonos no pierden nada.
 - `POST /invites`: un código para sumar un teléfono, que sirve una vez y por un día.
@@ -103,7 +106,8 @@ se perdió no hace daño.
 ## Qué guarda
 
 - `central.sqlite`: los hogares, sus teléfonos y las invitaciones. También las cuentas,
-  con su email, y para cada hogar con dueño, su nombre y su secreto del wifi.
+  con su email, y para cada hogar con dueño, su nombre y su secreto del wifi. Y las listas
+  privadas de quien las guarda, cifradas con una clave que no está en el servidor.
 - `homes/`: una carpeta por hogar, con sus listas y sus dibujos. Como mucho 5.000
   productos y 200 MB.
 

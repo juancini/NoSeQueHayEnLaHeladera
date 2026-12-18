@@ -1,18 +1,19 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
 import '../../groceries/data/drawing_image_storage.dart';
+import '../../vault/data/vault_store.dart';
 import '../domain/entities/shopping_list.dart';
 import '../domain/repositories/list_repository.dart';
+import 'move_products.dart';
 
 class SqliteListRepository implements ListRepository {
-  SqliteListRepository(
-    this._appDatabase, {
-    DrawingImageStorage? imageStorage,
-  }) : _imageStorage = imageStorage ?? DrawingImageStorage();
+  SqliteListRepository(this._appDatabase, {DrawingImageStorage? imageStorage})
+      : _imageStorage = imageStorage ?? DrawingImageStorage();
 
   final AppDatabase _appDatabase;
   final DrawingImageStorage _imageStorage;
@@ -93,26 +94,40 @@ class SqliteListRepository implements ListRepository {
       _update(id, (_) async => {'color': color.name});
 
   @override
-  Future<void> shareList(String id) => _update(id, (transaction) async {
-        final householdId = await _householdId(transaction);
-        // The other phones already know everything up to some sequence, so the
-        // products need new ones to be sent.
-        final products = await transaction.query(
-          'product',
-          columns: ['id'],
-          where: 'list_id = ?',
-          whereArgs: [id],
-        );
-        for (final product in products) {
-          await transaction.update(
-            'product',
-            {'seq': await _appDatabase.nextSequence(transaction)},
-            where: 'id = ?',
-            whereArgs: [product['id']],
-          );
-        }
-        return {'household_id': householdId};
-      });
+  Future<ShoppingList> shareList(String id) async {
+    final memberId = await _memberId();
+    late final ShoppingList shared;
+    await _appDatabase.database.transaction((transaction) async {
+      final householdId = await _householdId(transaction);
+      final rows = await transaction.query(
+        'list',
+        where: 'id = ? AND household_id IS NULL AND deleted_at IS NULL',
+        whereArgs: [id],
+      );
+      if (rows.isEmpty) throw StateError('No existe la lista solicitada');
+      // It is another list from now on. With the same id, a phone of the same
+      // person that still has the private one would refuse the shared one.
+      final row = {
+        ...rows.first,
+        'id': _uuid.v4(),
+        'household_id': householdId,
+        'updated_at': _now(),
+        'last_writer_member_id': memberId,
+        'seq': await _appDatabase.nextSequence(transaction),
+      };
+      await transaction.insert('list', row);
+      await moveProducts(
+        transaction,
+        from: id,
+        to: row['id']! as String,
+        nextSequence: () => _appDatabase.nextSequence(transaction),
+      );
+      await _forgetPrivateList(transaction, id, memberId);
+      shared = ShoppingList.fromMap(row);
+    });
+    _appDatabase.notifyChanged();
+    return shared;
+  }
 
   @override
   Future<void> deleteList(String id) async {
@@ -128,26 +143,11 @@ class SqliteListRepository implements ListRepository {
       await _update(id, (_) async => {'deleted_at': _now()});
       return;
     }
-    final images = <String>{};
+    final memberId = await _memberId();
+    late final Set<String> images;
     await _appDatabase.database.transaction((transaction) async {
-      final products = await transaction.query(
-        'product',
-        columns: ['id', 'image_src'],
-        where: 'list_id = ?',
-        whereArgs: [id],
-      );
-      for (final product in products) {
-        final image = product['image_src'] as String?;
-        if (image != null) images.add(image);
-        await transaction.delete(
-          'sticker_placement',
-          where: 'product_id = ?',
-          whereArgs: [product['id']],
-        );
-      }
-      await transaction
-          .delete('product', where: 'list_id = ?', whereArgs: [id]);
-      await transaction.delete('list', where: 'id = ?', whereArgs: [id]);
+      images = await VaultStore.deleteProductsOf(transaction, id);
+      await _forgetPrivateList(transaction, id, memberId);
     });
     _appDatabase.notifyChanged();
     for (final image in images) {
@@ -163,6 +163,45 @@ class SqliteListRepository implements ListRepository {
   @override
   Future<void> saveOpenListId(String id) =>
       _appDatabase.writeLocalState(_openListKey, id);
+
+  /// Nothing of it stays. But if the private lists are saved in the account, that
+  /// it was deleted has to be told, or another phone would bring it back.
+  Future<void> _forgetPrivateList(
+    Transaction transaction,
+    String id,
+    String memberId,
+  ) async {
+    final isSaved = (await transaction.query(
+      'local_state',
+      where: 'key = ?',
+      whereArgs: [VaultStore.keyName],
+    ))
+        .isNotEmpty;
+    if (!isSaved) {
+      await transaction.delete('list', where: 'id = ?', whereArgs: [id]);
+      return;
+    }
+    final list = (await transaction.query(
+      'list',
+      columns: ['updated_at'],
+      where: 'id = ?',
+      whereArgs: [id],
+    ))
+        .single;
+    await transaction.update(
+      'list',
+      {
+        'name': '',
+        // What is being deleted may come from a phone whose clock is ahead.
+        'updated_at': max(_now(), (list['updated_at']! as int) + 1),
+        'deleted_at': _now(),
+        'last_writer_member_id': memberId,
+        'seq': await _appDatabase.nextSequence(transaction),
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
 
   Future<void> _update(
     String id,

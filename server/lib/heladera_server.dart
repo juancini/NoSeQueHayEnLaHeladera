@@ -7,3 +7,4 @@ export 'src/home_store.dart';
 export 'src/news.dart';
 export 'src/refusal.dart';
 export 'src/registry.dart';
+export 'src/vaults.dart';

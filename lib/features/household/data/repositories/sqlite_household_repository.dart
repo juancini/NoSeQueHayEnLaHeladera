@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../../core/database/app_database.dart';
 import '../../../groceries/data/drawing_image_storage.dart';
+import '../../../lists/data/move_products.dart';
 import '../../domain/entities/household.dart';
 import '../../domain/entities/household_invite.dart';
 import '../../domain/entities/member.dart';
@@ -142,21 +143,12 @@ class SqliteHouseholdRepository implements HouseholdRepository {
           // After the first list of the new household.
           'created_at': max(1, list['created_at']! as int),
         });
-        for (final product in products) {
-          final productId = _uuid.v4();
-          await transaction.update(
-            'product',
-            {'id': productId, 'list_id': copyId},
-            where: 'id = ?',
-            whereArgs: [product['id']],
-          );
-          await transaction.update(
-            'sticker_placement',
-            {'product_id': productId},
-            where: 'product_id = ?',
-            whereArgs: [product['id']],
-          );
-        }
+        await moveProducts(
+          transaction,
+          from: list['id']! as String,
+          to: copyId,
+          nextSequence: () => _appDatabase.nextSequence(transaction),
+        );
       }
       await transaction.delete(
         'product',

@@ -168,7 +168,11 @@ void main() {
     expect((entered.status, entered.data['email']), (200, _ana));
 
     final account = await ask('GET', '/account', headers: session(1));
-    expect(account.data, {'email': _ana, 'homes': <Object?>[]});
+    expect(account.data, {
+      'email': _ana,
+      'has_vault': false,
+      'homes': <Object?>[],
+    });
 
     // On another phone it is the same account.
     await createHome(1, session: 1);

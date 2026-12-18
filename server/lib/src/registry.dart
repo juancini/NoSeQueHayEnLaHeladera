@@ -6,6 +6,7 @@ import 'package:sqflite_common/sqlite_api.dart';
 import 'accounts.dart';
 import 'central_database.dart';
 import 'refusal.dart';
+import 'vaults.dart';
 
 /// Whose a home is, and what its owner needs to bring it back on a new phone.
 class HomeOwnership {
@@ -56,6 +57,9 @@ class Registry {
 
   /// The people who own the homes.
   late final accounts = Accounts(_database, now: _now);
+
+  /// Their private lists, encrypted.
+  late final vaults = Vaults(_database, now: _now);
 
   Future<void> close() => _database.close();
 

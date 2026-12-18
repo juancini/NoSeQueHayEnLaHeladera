@@ -9,13 +9,16 @@ import '../../household/domain/entities/household_invite.dart';
 import 'server_sync.dart';
 
 class AccountState {
-  const AccountState({this.email, this.homes, this.reason});
+  const AccountState({this.email, this.homes, this.hasVault, this.reason});
 
   /// Null when nobody is signed in on this phone.
   final String? email;
 
   /// Null while they aren't known, for example without a connection.
   final List<ServerHome>? homes;
+
+  /// Whether private lists are saved in the account. Null like [homes].
+  final bool? hasVault;
 
   /// Why it is no longer signed in, in the word the server used.
   final String? reason;
@@ -67,7 +70,13 @@ class AccountSync {
     try {
       final account = await _account(key).read();
       if ((await _saved()).key != key) return false;
-      _publish(AccountState(email: account.email, homes: account.homes));
+      _publish(
+        AccountState(
+          email: account.email,
+          homes: account.homes,
+          hasVault: account.hasVault,
+        ),
+      );
       return true;
     } on ServerRefusal catch (refusal) {
       await _onRefusal(refusal, key);
@@ -75,6 +84,19 @@ class AccountSync {
       // No connection. It is asked again the next time.
     }
     return false;
+  }
+
+  /// Who is signed in, to ask the server for something else of theirs. Null when
+  /// nobody is.
+  Future<({String email, ServerAccount account})?> signedIn() async {
+    final (:key, :email) = await _saved();
+    if (key == null || email == null) return null;
+    return (email: email, account: _account(key));
+  }
+
+  /// Call it when the server refused something asked with [signedIn].
+  Future<void> onRefusal(ServerRefusal refusal) async {
+    if ((await _saved()).key case final key?) await _onRefusal(refusal, key);
   }
 
   Future<void> requestCode(String email) =>
@@ -168,6 +190,9 @@ class AccountSync {
       rethrow;
     }
     await _forget();
+    // With the account went the private lists that were saved in it.
+    await _database.database
+        .delete('local_state', where: "key LIKE 'vault_%'");
     await _server.leave(homes.map((home) => home.id));
   }
 

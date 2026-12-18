@@ -891,15 +891,17 @@ Discovery must not bypass response signature verification or household checks.
 - Every household starts with **Súper**. Each phone creates it on its own with an
   id derived from the household's, as never edited (`updated_at = 0`), so they all
   have the same one and any real change to it wins.
-- **Private lists never leave the phone.** Sync starts from the lists of the
+- **Nobody else sees a private list.** Sync starts from the lists of the
   household and then takes their products, so private ones aren't filtered out:
   they are never read. Not even the hashes of their drawings are sent. A change
   received for a private list or its products is rejected, and private products
   are left out of reminders, which show up on the lock screen. There is no other
-  copy of a private list.
-- A private list can be shared later, after confirming. Its products get new `seq`
-  values, or phones that are up to date would never receive them. A shared list
-  can't be made private again, as the others already have it.
+  copy of a private list, unless its owner saves them in their account, encrypted. See
+  [§16](#private-lists-in-the-account).
+- A private list can be shared later, after confirming. It becomes another list, with new
+  ids for it and its products: a phone of the same person that still has the private one
+  refuses anything that comes from the home for it. A shared list can't be made private
+  again, as the others already have it.
 - Joining or creating a household never gives it what is on the phone. Lists of
   the previous household stay as private copies with new ids. With the old ids,
   coming back to it would mix the copies with its lists.
@@ -948,6 +950,8 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
     how many times it was tried, and how many were sent that day.
   - **Phones:** which home and member each one is, the fingerprint of its key, and when
     it was added, last seen (to the hour) and removed.
+  - **Private lists:** for each account that saves them, one locked box, its version and
+    when it changed, and its locked drawings. What is inside is unknown.
   - **Invites:** the fingerprint of the code, which home and who made it, when it
     expires, and when and with which key it was used.
 
@@ -977,6 +981,34 @@ Only who connects a household needs one. The others join with an invite.
 - **Deleting the account deletes its homes** from the server, and ends the sync of all
   their phones. Each one keeps its lists, and wifi sync goes on.
 
+### Private lists in the account
+
+So that a new phone also gets the private lists back. Only if their owner asks for it.
+
+- **The server can't read them.** They are locked on the phone with a key that never
+  leaves it. What the server sees: that there is a box, when it changes, how big it is in
+  steps of 4 KB, and how many drawings it has. Not how many lists there are.
+- **The recovery code is the key**, 128 random bits written as 28 letters and numbers, the
+  last ones to notice typos. It is the only way to open the box on another phone. We can't
+  recover it: without it, one can only start over with what is on the phone.
+- **How it is locked:** HMAC-SHA256, the same as for sync over Wi-Fi, as a stream to hide
+  it and then to sign it, each with its own key (CTR and encrypt-then-MAC). The first byte
+  is the version, in case another way is better later. A drawing goes under a name made
+  with the key, or the server would notice that a home has the same one.
+- **The phones do the merging**, since the server can't. Each time, a phone brings the box,
+  merges it with the same rules as in a home, and sends all of it back. The server only
+  refuses to write over a version that the phone hasn't seen, and then it starts again.
+- **Deleted lists leave an empty row** while this is on, or another phone would bring them
+  back. If another phone changes one later without knowing, it comes back as it is there.
+- **Turning it off erases the box**, and the server remembers that it was erased. Otherwise
+  the other phones would think that it got lost, as after restoring a backup, and would
+  save it again. All of them keep their lists.
+- **Signing out stops it, and the key stays** on the phone, which has the lists anyway. The
+  same person can go on without the code, and another account never gets them. Deleting the
+  account forgets the key.
+- **Only for accounts with a home here**, up to 50 MB, until there are payments. Getting
+  them back is always possible.
+
 ### Limits
 
 - Per home: 20 phones, 20 invites at once, 5,000 products and 200 MB. A full home can
@@ -1003,8 +1035,9 @@ Only who connects a household needs one. The others join with an invite.
 | 6a | Accounts on the server | Done |
 | 6b | Signing in from the app | Done |
 | 6c | Getting a home back on another phone | Done |
-| 6d | Removing a phone | Next |
-| 6e | Google on Android | |
+| 6d | Private lists saved in the account | Saving them is done, the screens are next |
+| 6e | Removing a phone | |
+| 6f | Google on Android | |
 | 7 | Payments | |
 
 ### Payments (not built yet)

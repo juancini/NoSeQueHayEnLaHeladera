@@ -16,7 +16,7 @@ abstract interface class ListRepository {
 
   /// Gives a private list to the household. It can't be taken back, as the
   /// other phones will have it.
-  Future<void> shareList(String id);
+  Future<ShoppingList> shareList(String id);
 
   /// Deletes it with its products, for the whole household if it is shared.
   Future<void> deleteList(String id);

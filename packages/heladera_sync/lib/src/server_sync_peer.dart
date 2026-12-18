@@ -260,7 +260,8 @@ class ServerAccount {
         }),
       );
 
-  Future<({String email, List<ServerHome> homes})> read() async {
+  Future<({String email, List<ServerHome> homes, bool hasVault})>
+      read() async {
     final answer = await _ask('GET', '/account');
     return (
       email: _email(answer),
@@ -269,8 +270,77 @@ class ServerAccount {
           if (home case {'id': final String id})
             (id: id, name: home['name'] as String? ?? ''),
       ],
+      hasVault: answer['has_vault'] == true,
     );
   }
+
+  // The vault: the private lists, encrypted by whoever uses this.
+
+  static const _vault = '/account/vault';
+
+  /// Without `data` when it is still the version [known], when there is none, or
+  /// when it was erased.
+  Future<ServerVault> readVault({String? known}) async {
+    final answer = await _ask(
+      'GET',
+      known == null ? _vault : '$_vault?known=${Uri.encodeComponent(known)}',
+    );
+    if (answer
+        case {
+          'version': final String? version,
+          'data': final String? data,
+          'erased': final bool isErased,
+        }) {
+      return (
+        version: version,
+        data: data == null ? null : base64.decode(data),
+        isErased: isErased,
+      );
+    }
+    throw const FormatException('La respuesta del servidor no es válida');
+  }
+
+  /// Saves [data] only if the server still has the version [base]. Without a
+  /// version in the answer, the drawings in `missing` have to go first.
+  Future<({String? version, List<String> missing})> writeVault({
+    required String? base,
+    required Uint8List data,
+    required List<String> drawings,
+  }) async {
+    final answer = await _askJson(
+      _send,
+      'PUT',
+      _vault,
+      {_header: _key, 'x-time': '${DateTime.now().millisecondsSinceEpoch}'},
+      {'base': base, 'data': base64.encode(data), 'drawings': drawings},
+    );
+    if (answer
+        case {
+          'version': final String? version,
+          'missing': final List<dynamic> missing,
+        }) {
+      return (version: version, missing: missing.cast<String>());
+    }
+    throw const FormatException('La respuesta del servidor no es válida');
+  }
+
+  Future<void> eraseVault() => _ask('DELETE', _vault);
+
+  Future<Uint8List> readVaultDrawing(String name) => _askBytes(
+        _send,
+        'GET',
+        '$_vault/drawings/$name',
+        {_header: _key},
+        const [],
+      );
+
+  Future<void> writeVaultDrawing(String name, Uint8List bytes) => _askBytes(
+        _send,
+        'PUT',
+        '$_vault/drawings/$name',
+        {_header: _key},
+        bytes,
+      );
 
   /// What it takes to bring a home of the account to a phone that has nothing:
   /// the same as in an invite, with a code for the server.
@@ -307,6 +377,8 @@ class ServerAccount {
     throw const FormatException('La respuesta del servidor no es válida');
   }
 }
+
+typedef ServerVault = ({String? version, Uint8List? data, bool isErased});
 
 /// A home of an account.
 typedef ServerHome = ({String id, String name});

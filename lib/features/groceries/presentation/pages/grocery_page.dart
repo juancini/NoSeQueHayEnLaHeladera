@@ -173,7 +173,10 @@ class _GroceryPageState extends ConsumerState<GroceryPage> {
           action: 'Compartir',
         );
         if (!confirmed) return;
-        await _changeList(() => repository.shareList(list.id));
+        await _changeList(() async {
+          final shared = await repository.shareList(list.id);
+          if (mounted) _openList(shared);
+        });
       case _ListAction.delete:
         final confirmed = await confirmListChange(
           context,
