@@ -128,9 +128,9 @@ An app that remembers for you what needs to be bought for the house!
 
 ### Non-functional
  
-- Android only. Publishing for iPhone needs a Mac and a paid developer account. Flutter
-  would still allow it later, with `flutter create --platforms=ios .` and the old `ios/`
-  folder from git.
+- Android first, iOS later (sisters have iPhones). Flutter, one codebase. iOS is on hold
+  until there is a paid Apple account and a Mac, which can also be rented by the minute.
+  Its code stays, so nothing new may depend on Android alone.
 - Scale: 2 people now, designed for up to ~10 per household.
 - Easy pairing: QR code, then automatic discovery.
 - **CAP**: we choose Availability + Partition tolerance. The app always works offline; consistency is eventual. If an item gets bought twice, that's not a problem.
@@ -199,7 +199,7 @@ Key points:
 1. **UI → backend is not HTTP.** UI and logic live in the same process, so the "API" is a Dart repository class. It stays that way with the server: a change is saved on the phone first and synced later. The network-reachable endpoints are sync and image transfer.
 2. **The rules exist once.** If phones and the server merged differently, they would never agree, so neither has its own version.
 3. **mDNS is discovery only.** It returns `ip:port` of peers in the household. The actual sync is a direct HTTP request to that address.
-4. **Sync triggers**: app comes to foreground, a peer appears via mDNS, and after a local write (debounced).
+4. **Sync triggers**: app comes to foreground, a peer appears via mDNS, and after a local write (debounced). iOS can't sync in the background, and that's fine.
 
 ## 3. Data model
 
@@ -586,17 +586,17 @@ other one really got.
  
 - **Household secret**: 32 random bytes created when the household is created.
 - **Joining**: the existing member shows a QR code containing an `nsqhelh://household?v=1&id=...&name=...&secret=...` invite URI. The `id` and `name` identify the household; the 32-byte secret is also required to authenticate sync. Query parameters are URI-encoded. The app accepts legacy v1 JSON QR payloads so existing invitations continue to work.
-- **QR launch and confirmation**: Android registers the `nsqhelh` scheme so a compatible camera app can open the app. The app then displays the household name and ID and requires confirmation before asking for the joining member's name and accepting the invite. Built-in camera apps do not consistently open custom URI schemes on every device; users can scan inside the app or paste the invitation URI instead.
+- **QR launch and confirmation**: Android and iOS register the `nsqhelh` scheme so a compatible camera app can open the app. The app then displays the household name and ID and requires confirmation before asking for the joining member's name and accepting the invite. Built-in camera apps do not consistently open custom URI schemes on every device; users can scan inside the app or paste the invitation URI instead.
 - **Already a member**: before presenting the join confirmation or asking for a member name, compare the invite household ID with the current household ID. If they match, do nothing: do not call the join operation, change the member identity, or replace local household state. This check applies to QR scans, pasted invites, and links opened by external camera apps, and must happen before joining/sync setup.
 - **Verified camera-app launch**: scanning the generated QR with Google Lens has successfully opened the app on a tested device. This counts as a successful custom-scheme launch path for that setup; it does not guarantee identical behavior from every camera app or device.
-- **HTTPS links**: the invite parser also accepts `https://<domain>/household?...` to support future Android App Links. Activating those requires a domain controlled by the project, platform association files, and host registration; until then new QR codes use the custom scheme.
+- **HTTPS links**: the invite parser also accepts `https://<domain>/household?...` to support future Android App Links and iOS Universal Links. Activating those requires a domain controlled by the project, platform association files, and host registration; until then new QR codes use the custom scheme.
 - **Camera fallback**: the scanner reports camera startup/permission errors instead of leaving a blank preview, and offers a paste-invite action. The join screen also provides a paste option when scanning is unavailable.
 - **Membership model**: anyone holding the secret is a member. There are **no admin roles** in v1 because nothing central could enforce them. Any `admin` concept would only be a UI label.
 - **Discovery**: advertise the mDNS service `_groceries._tcp` with TXT records containing a protocol version, `hash(household_id)`, and the stable member ID; never include the secret. Phones only attempt preflight with peers advertising their own household hash. Matching advertisements are not trusted until the preflight response is authenticated.
 - **Authentication**: every request is signed with HMAC-SHA256 using the secret. Reject if the timestamp is more than ±5 minutes off (replay protection).
 - **Known limitation**: v1 traffic is authenticated but **not encrypted**. Someone on your WiFi could read (not modify) list contents. Fine for groceries; if wanted later, add TLS with pinned certificates derived at pairing time.
 - **With the server**, each phone has its own key. The household secret is only sent when the home has an owner, to bring it back on a new phone. Whoever runs the server could then pass for a phone, but only from your own network. See [§16](#16-server-in-progress).
-- **Home WiFi (SSID)** is not used. Android requires location permission to read it, and SSIDs are not unique. The secret is what gates access, not the network name.
+- **Home WiFi (SSID)** is not used. Android requires location permission to read it, iOS requires entitlements, and SSIDs are not unique. The secret is what gates access, not the network name.
 
 ## 7. Repository API
  
@@ -649,6 +649,7 @@ Without a household the app works with private lists.
 | State management | `riverpod` (or whatever you prefer) |
  
 **Android**: mDNS via the `nsd` plugin needs `INTERNET` and `CHANGE_WIFI_MULTICAST_STATE`; QR scanning needs `CAMERA`. The `nsqhelh://household` scheme is registered as a browsable activity intent.
+**iOS (later)**: `NSLocalNetworkUsageDescription`, `NSBonjourServices` (`_groceries._tcp`), and `NSCameraUsageDescription`. The `nsqhelh` URL scheme is registered for invite launch. Building needs a Mac. A free Apple ID is enough to test on your own device (the app expires after 7 days); TestFlight/App Store distribution needs the $99/yr developer account.
 
 ### QR pairing verification
 
@@ -673,7 +674,8 @@ Without a household the app works with private lists.
 5. **Sync server + signed requests**, tested between two emulators or one emulator and one phone.
 6. **mDNS discovery** and sync on foreground / on peer found.
 7. **Polish**: peer status indicator, manual-IP fallback, error handling.
-8. **Server**: its steps are in [§16](#16-server-in-progress).
+8. **iOS**: permissions, test on a real iPhone.
+9. **Server**: its steps are in [§16](#16-server-in-progress).
 
 ## 10. Open questions
  
@@ -708,7 +710,7 @@ The initial implementation is in place: mDNS advertisement and discovery,
 household filtering, a signed nonce preflight before sending list rows, automatic
 sync triggers, bounded network retries, lifecycle refresh, persistent last-sync
 time, and manual-IP fallback. The remaining acceptance test is end-to-end
-verification on two physical phones.
+verification on two physical phones, including iOS local-network permission.
 
 ### Goal and v1 boundary
 
@@ -719,7 +721,7 @@ IP address. The existing manual-IP action remains available as a troubleshooting
 fallback.
 
 This does not promise sync while the app is closed or suspended. Mobile operating
-systems limit background execution and local-network access.
+systems limit background execution and local-network access, especially on iOS.
 Background sync is a separate future decision; v1 syncs while the app is active
 and retries when it returns to the foreground.
 
@@ -807,11 +809,13 @@ Discovery must not bypass response signature verification or household checks.
 ### Platform and implementation work
 
 1. Confirm a maintained Flutter mDNS/DNS-SD implementation that supports the
-   project's Android target and can advertise, browse, resolve, and
+   project's Android and iOS targets and can advertise, browse, resolve, and
    stop services reliably. Keep the discovery API behind a small sync-layer
    interface so the existing HTTP protocol does not depend on a plugin API.
 2. Check the chosen plugin's current platform requirements before changing
-   manifests. Add only required Android permissions/configuration. Do not assume
+   manifests. Add only required Android permissions/configuration. For iOS,
+   add the local-network usage description and Bonjour service declaration,
+   and verify the prompt and discovery behavior on a real device. Do not assume
    emulator networking is equivalent to two phones on Wi-Fi.
 3. Handle plugin errors and permission denial explicitly. Starting the HTTP
    server without working discovery may remain useful for manual-IP fallback,
@@ -839,7 +843,9 @@ Discovery must not bypass response signature verification or household checks.
   order, verify automatic discovery and bidirectional sync without entering
   addresses, then verify recovery after one phone temporarily becomes
   unreachable.
-- Also verify that manual-IP sync still works when discovery is unavailable.
+- Repeat the end-to-end test on iOS when available, including the local-network
+  permission prompt. Also verify that manual-IP sync still works when discovery
+  is unavailable.
 - Acceptance for v1: with both apps active on the same LAN, without turning
   anything on, matching household phones discover and sync automatically; different
   households are ignored; no address-range scanning is performed; errors are
@@ -866,7 +872,7 @@ Discovery must not bypass response signature verification or household checks.
   query the app's SQLite database at delivery time. Household sync is not
   guaranteed while the app is closed, so changes from another phone can only
   update pending notifications after this app resumes.
-- Phones limit pending local notifications. Keep a rolling queue of at most 60
+- iOS limits pending local notifications. Keep a rolling queue of at most 60
   upcoming occurrences across all reminders and rebuild it when the app opens
   or resumes. Users can save unlimited reminder settings, but the next pending
   occurrences are replenished when the app runs.
@@ -1006,12 +1012,15 @@ Only who connects a household needs one. The others join with an invite.
 - **Google Play, without anyone in between.** The server asks Google itself whether a
   purchase is real, and Google tells the server about renewals, cancellations and
   refunds. With a single store, a service that joins several has nothing to add.
+- **It is the account that is paid, and until when**, along with which store said so.
+  Adding Apple later is one more store that can say it, directly or through a service
+  that joins them, and someone who paid on Android is also covered on an iPhone.
 - **One plan, paid by month or by year.** The year costs 10% less than twelve months. The
   first week is free.
-- **The account pays, not the household.** It covers up to 5 homes, and everyone in them.
-  Before showing a price, the app says if the home is already covered by someone else.
-- **The server keeps until when each account is paid.** The app is never the one that says
-  so, and there is no code that could be shared.
+- **It covers up to 5 homes**, and everyone in them. Before showing a price, the app says
+  if the home is already covered by someone else.
+- **The app is never the one that says it is paid**, and there is no code that could be
+  shared.
 - **When it ends**, there are a few days of grace and then the sync through the server
   stops. The phones keep their lists, and sync over Wi-Fi goes on.
 - **The setup code becomes a gift code**, so our home stays free.
