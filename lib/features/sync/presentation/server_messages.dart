@@ -1,4 +1,9 @@
+import 'package:heladera_sync/heladera_sync.dart';
+
 import '../data/server_sync.dart';
+
+/// The same as in the server.
+const maxOwnedHomes = 5;
 
 /// What to tell the person when the server says no. It only sends a word.
 String serverRefusalMessage(String reason) => switch (reason) {
@@ -12,8 +17,8 @@ String serverRefusalMessage(String reason) => switch (reason) {
       'invite_used' ||
       'invite_expired' =>
         'Esa invitación ya no sirve. Pedí una nueva.',
-      'key' => 'Este teléfono ya no está conectado. Tu lista sigue acá. Para '
-          'volver a conectarlo, pedí una invitación.',
+      'key' => 'Este teléfono ya no está conectado. Tu lista sigue acá. Si '
+          'alguien de tu hogar sigue conectado, pedile una invitación.',
       'too_many_attempts' => 'Hubo demasiados intentos. Esperá unos minutos.',
       'clock' => 'La hora de este teléfono está mal. Corregila para volver a '
           'sincronizar.',
@@ -22,6 +27,19 @@ String serverRefusalMessage(String reason) => switch (reason) {
           'algunos para volver a sincronizar.',
       'no_space' => 'El hogar llegó al máximo de espacio para dibujos. Eliminá '
           'algunos productos para volver a sincronizar.',
+      'email' => 'Ese email no parece estar bien escrito.',
+      'email_service' => 'El servidor no pudo mandar el email. Probá más '
+          'tarde.',
+      'code_wait' => 'Ya te mandamos un código hace menos de un minuto. Usá '
+          'ese, o esperá para pedir otro.',
+      'too_many_codes' => 'Ya se mandaron muchos códigos a ese email. Probá '
+          'mañana.',
+      'sign_in_code' => 'Ese código no sirve: puede estar mal escrito o haber '
+          'vencido. Revisalo o pedí otro.',
+      'session' => 'Se cerró tu cuenta en este teléfono. Volvé a entrar.',
+      'home_owned' => 'Este hogar ya está a nombre de otra cuenta.',
+      'too_many_homes' => 'Tu cuenta ya tiene $maxOwnedHomes hogares, que es '
+          'el máximo.',
       _ => 'El servidor no pudo sincronizar ($reason).',
     };
 
@@ -36,3 +54,18 @@ String serverStateMessage(ServerState state) => switch (state.phase) {
       ServerPhase.disconnected =>
         state.reason == null ? '' : serverRefusalMessage(state.reason!),
     };
+
+const noConnectionMessage =
+    'No se pudo conectar con el servidor. Probá de nuevo.';
+
+/// Does [action], and returns what to tell the person if it didn't work.
+Future<String?> problemAsking(Future<void> Function() action) async {
+  try {
+    await action();
+    return null;
+  } on ServerRefusal catch (refusal) {
+    return serverRefusalMessage(refusal.reason);
+  } catch (_) {
+    return noConnectionMessage;
+  }
+}

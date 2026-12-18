@@ -320,16 +320,59 @@ class ServerSync with WidgetsBindingObserver {
 
   // Getting in
 
-  /// Takes the current household to the server.
-  Future<void> createHome(String setupCode) async {
+  /// Takes the current household to the server. [session] is the key of the
+  /// account it will be of.
+  Future<void> createHome(String setupCode, {String? session}) async {
     final account = await _newAccount();
     await ServerSyncPeer(send: _send, key: account.key).createHome(
       homeId: account.homeId,
       memberId: account.memberId,
       setupCode: setupCode,
+      owner: session == null ? null : await _owner(account.homeId, session),
     );
     await _saveConnected(account);
     await refresh();
+  }
+
+  /// Gives the current household, already on the server, to an account.
+  Future<void> linkHome(String session) async {
+    final account = await _account();
+    if (account == null || account.invite != null) {
+      throw StateError('Primero tenés que conectar el hogar');
+    }
+    await ServerSyncPeer(send: _send, key: account.key)
+        .linkHome(await _owner(account.homeId, session));
+  }
+
+  Future<HomeOwner> _owner(String homeId, String session) =>
+      _database.database.transaction((transaction) async {
+        final households = await transaction.query(
+          'household',
+          where: 'id = ?',
+          whereArgs: [homeId],
+        );
+        final secrets = await transaction.query(
+          'local_state',
+          where: 'key = ?',
+          whereArgs: ['household_secret'],
+        );
+        // Someone changed household in the meantime.
+        if (households.isEmpty) throw const SyncInterruptedException();
+        return HomeOwner(
+          session: session,
+          name: households.first['name']! as String,
+          wifiSecret: secrets.first['value']! as String,
+        );
+      });
+
+  /// Call it once the server no longer has [homeIds], in case the current
+  /// household is one of them. What this phone has stays here.
+  Future<void> leave(Iterable<String> homeIds) async {
+    final home = await _database.readLocalState(_homeName);
+    if (home == null || !homeIds.contains(home)) return;
+    await _forget();
+    await refresh();
+    _publish(ServerPhase.disconnected);
   }
 
   /// Gets in with a [code] as soon as there is a connection.

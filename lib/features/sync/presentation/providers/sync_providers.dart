@@ -7,6 +7,7 @@ import 'package:heladera_sync/heladera_sync.dart';
 
 import '../../../../core/database/app_database.dart';
 import '../../../groceries/presentation/providers/grocery_providers.dart';
+import '../../data/account_sync.dart';
 import '../../data/auto_sync.dart';
 import '../../data/server_sync.dart';
 import '../../data/sync_service.dart';
@@ -56,21 +57,52 @@ final serverAddressProvider = Provider<Uri?>(
   ),
 );
 
-final serverSyncProvider = Provider<ServerSync?>((ref) {
+/// For the server and the account, which use the same connection.
+final _serverClientProvider = Provider<HttpClient>((ref) {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+  ref.onDispose(() => client.close(force: true));
+  return client;
+});
+
+final serverSendProvider = Provider<ServerSend?>((ref) {
   final address = ref.watch(serverAddressProvider);
   if (address == null) return null;
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+  return ServerSyncPeer.over(ref.watch(_serverClientProvider), address);
+});
+
+final serverSyncProvider = Provider<ServerSync?>((ref) {
+  final address = ref.watch(serverAddressProvider);
+  final send = ref.watch(serverSendProvider);
+  if (address == null || send == null) return null;
   final sync = ServerSync(
     ref.watch(appDatabaseProvider),
     drawings: ref.watch(drawingImageStorageProvider),
-    send: ServerSyncPeer.over(client, address),
-    open: ServerSyncPeer.openOver(client, address),
+    send: send,
+    open: ServerSyncPeer.openOver(ref.watch(_serverClientProvider), address),
   );
-  ref.onDispose(() {
-    client.close(force: true);
-    unawaited(sync.dispose());
-  });
+  ref.onDispose(() => unawaited(sync.dispose()));
   return sync;
+});
+
+/// The account of whoever uses this phone. Null when there is no server.
+final accountSyncProvider = Provider<AccountSync?>((ref) {
+  final send = ref.watch(serverSendProvider);
+  final server = ref.watch(serverSyncProvider);
+  if (send == null || server == null) return null;
+  final account =
+      AccountSync(ref.watch(appDatabaseProvider), send: send, server: server);
+  ref.onDispose(() => unawaited(account.dispose()));
+  return account;
+});
+
+final accountStateProvider = StreamProvider<AccountState>((ref) {
+  final account = ref.watch(accountSyncProvider);
+  if (account == null) return Stream.value(const AccountState());
+  return Stream.multi((controller) {
+    controller.add(account.state);
+    final subscription = account.states.listen(controller.add);
+    controller.onCancel = subscription.cancel;
+  });
 });
 
 final serverStateProvider = StreamProvider<ServerState>((ref) {

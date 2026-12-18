@@ -96,6 +96,7 @@ class ServerSyncPeer implements SyncPeer {
       };
 
   /// Takes a household to the server. [setupCode] is the one of whoever runs it.
+  /// Without an [owner] it is nobody's, as before there were accounts.
   ///
   /// This and [acceptInvite] can be asked again with the same key when the answer
   /// gets lost.
@@ -103,13 +104,23 @@ class ServerSyncPeer implements SyncPeer {
     required String homeId,
     required String memberId,
     required String setupCode,
+    HomeOwner? owner,
   }) =>
       _ask(
         'POST',
         '/homes',
-        {'home_id': homeId, 'member_id': memberId, 'key': _key},
-        {'x-setup-code': setupCode},
+        {
+          'home_id': homeId,
+          'member_id': memberId,
+          'key': _key,
+          ...?owner?._data,
+        },
+        {'x-setup-code': setupCode, ...?owner?._headers},
       );
+
+  /// Gives an [owner] to the household of this phone, which is already there.
+  Future<void> linkHome(HomeOwner owner) =>
+      _ask('POST', '/homes/link', owner._data, owner._headers);
 
   /// A code that lets one more phone in.
   Future<String> createInvite() async {
@@ -151,40 +162,11 @@ class ServerSyncPeer implements SyncPeer {
     String path, [
     Map<String, Object?>? data,
     Map<String, String> headers = const {},
-  ]) async {
-    final answer = jsonDecode(
-      utf8.decode(
-        await _request(
-          method,
-          path,
-          data == null ? const [] : utf8.encode(jsonEncode(data)),
-          headers,
-        ),
-      ),
-    );
-    if (answer is! Map<String, dynamic>) {
-      throw const FormatException('La respuesta del servidor no es válida');
-    }
-    return answer;
-  }
+  ]) =>
+      _askJson(_send, method, path, {..._headers, ...headers}, data);
 
-  Future<Uint8List> _request(
-    String method,
-    String path,
-    List<int> body, [
-    Map<String, String> headers = const {},
-  ]) async {
-    final answer = await _send(
-      method,
-      path,
-      headers: {..._headers, ...headers},
-      body: body,
-    );
-    if (answer.status != HttpStatus.ok) {
-      throw ServerRefusal.from(answer.status, answer.body);
-    }
-    return answer.body;
-  }
+  Future<Uint8List> _request(String method, String path, List<int> body) =>
+      _askBytes(_send, method, path, _headers, body);
 
   /// Sends requests to the server at [address] for real.
   static ServerSend over(HttpClient client, Uri address) => (
@@ -225,6 +207,112 @@ class ServerSyncPeer implements SyncPeer {
             await request.close().timeout(const Duration(seconds: 30));
         return (status: response.statusCode, body: response);
       };
+}
+
+/// Who a home is of. The server keeps its name and its wifi secret too, to bring
+/// it back whole on another phone.
+class HomeOwner {
+  const HomeOwner({
+    required this.session,
+    required this.name,
+    required this.wifiSecret,
+  });
+
+  /// The key of a signed in [ServerAccount].
+  final String session;
+  final String name;
+  final String wifiSecret;
+
+  Map<String, String> get _headers => {ServerAccount._header: session};
+  Map<String, Object?> get _data => {'name': name, 'wifi_secret': wifiSecret};
+}
+
+/// The account of whoever pays for a home, on this phone.
+class ServerAccount {
+  ServerAccount({required ServerSend send, required String key})
+      : _send = send,
+        _key = key;
+
+  static const _header = 'x-session';
+
+  final ServerSend _send;
+
+  /// Made up by the phone, like the one of [ServerSyncPeer] but apart from it.
+  final String _key;
+
+  /// Sends a code to [email], to sign in with it.
+  static Future<void> requestCode(ServerSend send, String email) =>
+      _askJson(send, 'POST', '/account/code', const {}, {'email': email});
+
+  /// The first time it creates the account. It can be asked again with the same
+  /// key when the answer gets lost. Returns the email as the server wrote it.
+  Future<String> signIn({required String email, required String code}) async =>
+      _email(
+        await _askJson(_send, 'POST', '/account/sign-in', const {}, {
+          'email': email,
+          'code': code,
+          'key': _key,
+        }),
+      );
+
+  Future<({String email, List<ServerHome> homes})> read() async {
+    final answer = await _ask('GET', '/account');
+    return (
+      email: _email(answer),
+      homes: [
+        for (final home in answer['homes'] as List? ?? const [])
+          if (home case {'id': final String id})
+            (id: id, name: home['name'] as String? ?? ''),
+      ],
+    );
+  }
+
+  Future<void> signOut() => _ask('POST', '/account/sign-out');
+
+  /// The account, and its homes on the server.
+  Future<void> delete() => _ask('DELETE', '/account');
+
+  Future<Map<String, Object?>> _ask(String method, String path) =>
+      _askJson(_send, method, path, {_header: _key});
+
+  static String _email(Map<String, Object?> answer) {
+    if (answer case {'email': final String email}) return email;
+    throw const FormatException('La respuesta del servidor no es válida');
+  }
+}
+
+/// A home of an account.
+typedef ServerHome = ({String id, String name});
+
+Future<Map<String, Object?>> _askJson(
+  ServerSend send,
+  String method,
+  String path,
+  Map<String, String> headers, [
+  Map<String, Object?>? data,
+]) async {
+  final body = data == null ? const <int>[] : utf8.encode(jsonEncode(data));
+  final answer = jsonDecode(
+    utf8.decode(await _askBytes(send, method, path, headers, body)),
+  );
+  if (answer is! Map<String, dynamic>) {
+    throw const FormatException('La respuesta del servidor no es válida');
+  }
+  return answer;
+}
+
+Future<Uint8List> _askBytes(
+  ServerSend send,
+  String method,
+  String path,
+  Map<String, String> headers,
+  List<int> body,
+) async {
+  final answer = await send(method, path, headers: headers, body: body);
+  if (answer.status != HttpStatus.ok) {
+    throw ServerRefusal.from(answer.status, answer.body);
+  }
+  return answer.body;
 }
 
 /// The server understood and said no, or couldn't answer now.

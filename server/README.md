@@ -38,7 +38,7 @@ En la computadora, con el teléfono en la misma red Wi-Fi:
 
 ```sh
 cd server
-HELADERA_SETUP_CODE=un-codigo-bien-largo dart run bin/server.dart
+HELADERA_EMAIL=console HELADERA_SETUP_CODE=un-codigo-bien-largo dart run bin/server.dart
 ```
 
 Y en otra terminal, desde la carpeta del proyecto, con la IP de la computadora:
@@ -47,8 +47,10 @@ Y en otra terminal, desde la carpeta del proyecto, con la IP de la computadora:
 flutter run --dart-define=HELADERA_SERVER=http://192.168.1.20:8080
 ```
 
-En **Tu hogar** aparece **Sincronización automágica**. El primer teléfono conecta el
-hogar con el código, y los demás entran con una invitación suya.
+En **Tu hogar** aparece **Sincronización automágica**. El primer teléfono entra con
+un email, que acá puede ser cualquiera porque su código se muestra en la ventana del
+servidor, y conecta el hogar con el código de arriba. Los demás entran con una invitación
+suya y no necesitan una cuenta.
 
 ## Configuración
 
@@ -62,7 +64,8 @@ Se lee de variables de entorno:
   la ventana del servidor, solo para probar: quien los ve puede entrar como cualquiera.
   Con `resend` se mandan con [Resend](https://resend.com), y hacen falta también
   `HELADERA_EMAIL_KEY` y `HELADERA_EMAIL_FROM`, como `heladerApp <hola@tudominio.com>`.
-  Sin ella, nadie puede entrar con su cuenta, y lo demás anda igual.
+  Sin ella, nadie puede entrar con su cuenta ni conectar un hogar desde la app. Lo demás
+  anda igual.
 - `HELADERA_ADDRESS_HEADER`: solo detrás de un intermediario, el encabezado donde escribe
   la dirección de quien pide.
 

@@ -30,8 +30,8 @@ proyecto, no desde `server/`.
    fly secrets set HELADERA_SETUP_CODE='...' --config server/fly.toml
    ```
 
-5. Cuando tengas un dominio y una cuenta en el servicio de emails, agregá cómo mandar los
-   códigos para entrar:
+5. Agregá cómo mandar los códigos para entrar. Hace falta un dominio y una cuenta en el
+   servicio de emails. Sin esto, la app no puede conectar ningún hogar:
 
    ```sh
    fly secrets set HELADERA_EMAIL=resend HELADERA_EMAIL_KEY='...' \
@@ -54,8 +54,8 @@ proyecto, no desde `server/`.
 flutter build apk --dart-define=HELADERA_SERVER=https://EL-NOMBRE.fly.dev
 ```
 
-Instalala en cada teléfono. En **Tu hogar**, el primero conecta el hogar con el código, y
-los demás entran con una invitación suya.
+Instalala en cada teléfono. En **Tu hogar**, el primero entra con su email y conecta el
+hogar con el código del paso 4, y los demás entran con una invitación suya.
 
 ## Después
 

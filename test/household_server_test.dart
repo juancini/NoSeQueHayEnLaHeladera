@@ -13,6 +13,7 @@ import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/pag
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/domain/entities/reminder_schedule.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/providers/reminder_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/sync/data/account_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_service.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
@@ -67,13 +68,6 @@ class _Server implements ServerSync {
   void publish(ServerState next) => _states.add(state = next);
 
   @override
-  Future<void> createHome(String setupCode) async {
-    calls.add('connect $setupCode');
-    if (problem case final problem?) throw problem;
-    publish(const ServerState(ServerPhase.synced));
-  }
-
-  @override
   Future<void> join(String code) async {
     calls.add('join server $code');
     publish(afterJoining);
@@ -92,13 +86,91 @@ class _Server implements ServerSync {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _Account implements AccountSync {
+  _Account(this._server, this.state);
+
+  final _Server _server;
+  final _states = StreamController<AccountState>.broadcast();
+
+  /// The homes that the server says it has, or null when it can't be reached.
+  List<ServerHome>? homes = const [];
+
+  @override
+  AccountState state;
+
+  @override
+  Stream<AccountState> get states => _states.stream;
+
+  void publish(AccountState next) => _states.add(state = next);
+
+  Future<void> _ask(String call) async {
+    _server.calls.add(call);
+    // Long enough for the screen to show that it is waiting.
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    if (_server.problem case final problem?) throw problem;
+  }
+
+  @override
+  Future<bool> refresh() async {
+    if (!state.isSignedIn || homes == null) return false;
+    publish(AccountState(email: state.email, homes: homes));
+    return true;
+  }
+
+  @override
+  Future<void> requestCode(String email) => _ask('code to $email');
+
+  @override
+  Future<void> signIn({required String email, required String code}) async {
+    await _ask('sign in $email $code');
+    publish(AccountState(email: email, homes: homes));
+  }
+
+  @override
+  Future<void> signOut() async {
+    await _ask('sign out');
+    publish(const AccountState());
+  }
+
+  @override
+  Future<void> connectHome(String setupCode) async {
+    await _ask('connect $setupCode');
+    homes = const [(id: 'home', name: 'Casa')];
+    await refresh();
+    _server.publish(const ServerState(ServerPhase.synced));
+  }
+
+  @override
+  Future<void> linkHome() async {
+    await _ask('link');
+    homes = const [(id: 'home', name: 'Casa')];
+    await refresh();
+  }
+
+  @override
+  Future<void> delete() async {
+    await _ask('delete');
+    publish(const AccountState());
+    _server.publish(const ServerState(ServerPhase.disconnected));
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   const home = Household(id: 'home', name: 'Casa');
+
+  const signedIn = AccountState(email: 'ana@example.com', homes: []);
+  const mine = [(id: 'home', name: 'Casa')];
+  late _Account account;
 
   Future<(_Households, _Server)> open(
     WidgetTester tester, {
     Household? household = home,
     ServerState state = const ServerState(ServerPhase.disconnected),
+    AccountState signedInAs = signedIn,
+    List<ServerHome>? homes = const [],
     bool withServer = true,
     String? invitePayload,
   }) async {
@@ -108,6 +180,7 @@ void main() {
     addTearDown(tester.view.reset);
     final households = _Households(household);
     final server = _Server(households.calls, state);
+    account = _Account(server, signedInAs)..homes = homes;
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(
       ProviderScope(
@@ -117,6 +190,7 @@ void main() {
           membersProvider.overrideWith((ref) => Stream.value(const [])),
           syncStateProvider.overrideWith((ref) => Stream.value(SyncState.idle)),
           serverSyncProvider.overrideWithValue(withServer ? server : null),
+          accountSyncProvider.overrideWithValue(withServer ? account : null),
           remindersProvider.overrideWith(
             (ref) => Stream.value(const <ReminderSchedule>[]),
           ),
@@ -153,6 +227,7 @@ void main() {
   testWidgets('without a server, nothing about it shows', (tester) async {
     await open(tester, withServer: false);
     expect(find.textContaining('automágica'), findsNothing);
+    expect(find.text('Mi cuenta'), findsNothing);
     final invite = await copyInvite(tester);
     expect((invite.householdId, invite.serverCode), ('home', null));
     expect(find.text('Sincronización por wifi'), findsOneWidget);
@@ -184,6 +259,188 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(server.calls.last, 'sync');
+  });
+
+  testWidgets('connecting the household asks first whose it will be',
+      (tester) async {
+    final (_, server) =
+        await open(tester, signedInAs: const AccountState());
+    // Most people never need to know about accounts.
+    expect(find.text('Mi cuenta'), findsNothing);
+
+    await tap(tester, 'Conectar este hogar');
+    await tap(tester, 'Mandar código');
+    expect(server.calls, isEmpty);
+    server.problem = const ServerRefusal(400, 'email');
+    await tester.enterText(find.byType(TextField), 'ana');
+    await tap(tester, 'Mandar código');
+    expect(find.textContaining('bien escrito'), findsOneWidget);
+    server.problem = null;
+    await tester.enterText(find.byType(TextField), ' ana@example.com ');
+    await tester.pump();
+    expect(find.textContaining('bien escrito'), findsNothing);
+    await tap(tester, 'Mandar código');
+    expect(find.textContaining('a ana@example.com'), findsOneWidget);
+
+    server.problem = const ServerRefusal(403, 'sign_in_code');
+    await tester.enterText(find.byType(TextField), '000000');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Ese código no sirve'), findsOneWidget);
+    // It can be typed again without touching anything.
+    final field = tester.widget<EditableText>(find.byType(EditableText));
+    expect(field.focusNode.hasFocus, isTrue);
+    server.problem = null;
+    await tester.enterText(find.byType(TextField), '12 34 56');
+    await tap(tester, 'Entrar');
+    expect(find.text('Código de activación'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'bien');
+    await tap(tester, 'Conectar');
+
+    expect(server.calls, [
+      'code to ana',
+      'code to ana@example.com',
+      'sign in ana@example.com 000000',
+      'sign in ana@example.com 123456',
+      'connect bien',
+    ]);
+    expect(find.text('Lista sincronizada'), findsOneWidget);
+    expect(find.text('ana@example.com'), findsOneWidget);
+    expect(find.text('Este hogar está a tu nombre.'), findsOneWidget);
+  });
+
+  testWidgets('cancelling at any moment connects nothing', (tester) async {
+    final (_, server) =
+        await open(tester, signedInAs: const AccountState());
+    await tap(tester, 'Conectar este hogar');
+    await tap(tester, 'Cancelar');
+    expect(find.byType(AlertDialog), findsNothing);
+    await tap(tester, 'Conectar este hogar');
+    await tester.enterText(find.byType(TextField), 'ana@example.com');
+    await tap(tester, 'Mandar código');
+    // Touching outside by accident doesn't lose the code.
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    expect(find.text('Revisá tu email'), findsOneWidget);
+    await tap(tester, 'Cancelar');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(server.calls, ['code to ana@example.com']);
+  });
+
+  testWidgets('a code that was just sent can still be typed', (tester) async {
+    final (_, server) =
+        await open(tester, signedInAs: const AccountState());
+    server.problem = const ServerRefusal(429, 'code_wait');
+    await tap(tester, 'Conectar este hogar');
+    await tester.enterText(find.byType(TextField), 'ana@example.com');
+    await tap(tester, 'Mandar código');
+    expect(find.textContaining('hace menos de un minuto'), findsOneWidget);
+    expect(find.text('Código de 6 números'), findsOneWidget);
+
+    // Asking for another has to wait.
+    await tap(tester, 'Mandar otro');
+    expect(find.textContaining('hace menos de un minuto'), findsOneWidget);
+    expect(find.textContaining('ya no sirve'), findsNothing);
+    server.problem = null;
+    await tester.enterText(find.byType(TextField), '1');
+    await tap(tester, 'Mandar otro');
+    expect(find.textContaining('El anterior ya no sirve'), findsOneWidget);
+    expect(find.text('1'), findsNothing);
+
+    await tap(tester, 'Cambiar email');
+    expect(find.text('ana@example.com'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'eva@example.com');
+    await tap(tester, 'Mandar código');
+    expect(find.textContaining('a eva@example.com'), findsOneWidget);
+  });
+
+  testWidgets('a home already connected can be put in your name',
+      (tester) async {
+    final (_, server) = await open(
+      tester,
+      signedInAs: const AccountState(),
+      state: const ServerState(ServerPhase.synced),
+    );
+    await tap(tester, 'Entrar con mi email');
+    await tester.enterText(find.byType(TextField), 'ana@example.com');
+    await tap(tester, 'Mandar código');
+    await tester.enterText(find.byType(TextField), '123456');
+    await tap(tester, 'Entrar');
+    expect(find.byType(AlertDialog), findsNothing);
+
+    server.problem = const ServerRefusal(409, 'home_owned');
+    await tap(tester, 'Ponerlo a mi nombre');
+    expect(find.textContaining('a nombre de otra cuenta'), findsOneWidget);
+    server.problem = null;
+    await tap(tester, 'Ponerlo a mi nombre');
+    expect(server.calls.last, 'link');
+    expect(find.text('Este hogar está a tu nombre.'), findsOneWidget);
+    expect(find.text('Ponerlo a mi nombre'), findsNothing);
+  });
+
+  testWidgets('only offers what makes sense', (tester) async {
+    const offline = AccountState(email: 'ana@example.com');
+    for (final (name, state, who, homes, offersLink) in [
+      ('not connected', ServerPhase.disconnected, signedIn, mine.sublist(1), false),
+      ('connected', ServerPhase.synced, signedIn, mine.sublist(1), true),
+      ('mine', ServerPhase.synced, signedIn, mine, false),
+      ('who knows', ServerPhase.retrying, offline, null, false),
+    ]) {
+      await open(
+        tester,
+        state: ServerState(state),
+        signedInAs: who,
+        homes: homes,
+      );
+      expect(find.text('ana@example.com'), findsOneWidget, reason: name);
+      expect(
+        find.text('Ponerlo a mi nombre'),
+        offersLink ? findsOneWidget : findsNothing,
+        reason: name,
+      );
+    }
+
+    // Also without a household, to be able to sign out or delete it.
+    await open(tester, household: null);
+    expect(find.text('Cerrar sesión'), findsOneWidget);
+    await tap(tester, 'Cerrar sesión');
+    expect(find.text('Mi cuenta'), findsNothing);
+  });
+
+  testWidgets('a session that ended says so', (tester) async {
+    await open(
+      tester,
+      signedInAs: const AccountState(reason: 'session'),
+    );
+    expect(find.textContaining('Volvé a entrar'), findsOneWidget);
+    expect(find.text('Entrar con mi email'), findsOneWidget);
+  });
+
+  testWidgets('deleting the account says what it takes with it',
+      (tester) async {
+    final (_, server) = await open(
+      tester,
+      state: const ServerState(ServerPhase.synced),
+      homes: [...mine, (id: 'other', name: 'Playa')],
+    );
+    await tap(tester, 'Eliminar mi cuenta');
+    expect(find.textContaining('Casa, Playa'), findsOneWidget);
+    await tap(tester, 'Cancelar');
+    expect(server.calls, isEmpty);
+
+    // Without knowing which ones there are, it doesn't.
+    account.homes = null;
+    await tap(tester, 'Eliminar mi cuenta');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.textContaining('No se pudo conectar'), findsOneWidget);
+
+    account.homes = const [];
+    await tap(tester, 'Eliminar mi cuenta');
+    expect(find.textContaining('No hay hogares a tu nombre'), findsOneWidget);
+    await tap(tester, 'Eliminar');
+    expect(server.calls, ['delete']);
+    expect(find.text('Mi cuenta'), findsNothing);
+    expect(find.text('Conectar este hogar'), findsOneWidget);
   });
 
   testWidgets('the setup code in the place of an invite says where it goes',
@@ -277,11 +534,32 @@ void main() {
       tester.platformDispatcher.textScaleFactorTestValue = 2;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await open(tester, state: state);
-      tester.view.physicalSize = const Size(320, 2400);
+      tester.view.physicalSize = const Size(320, 4800);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.text('Sincronización automágica'), findsOneWidget);
+      expect(find.text('Mi cuenta'), findsOneWidget);
     }
+  });
+
+  testWidgets('signing in fits too', (tester) async {
+    final (_, server) = await open(
+      tester,
+      signedInAs: const AccountState(),
+      state: const ServerState(ServerPhase.synced),
+    );
+    await tap(tester, 'Entrar con mi email');
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    // With the keyboard open.
+    tester.view.physicalSize = const Size(320, 420);
+    await tester.enterText(find.byType(TextField), 'ana@example.com');
+    await tap(tester, 'Mandar código');
+    server.problem = const ServerRefusal(403, 'sign_in_code');
+    await tester.enterText(find.byType(TextField), '123456');
+    await tap(tester, 'Entrar');
+    expect(find.textContaining('Ese código no sirve'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('an invite also lets into the server', (tester) async {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import '../../../sync/data/server_sync.dart';
 import '../../../sync/data/sync_service.dart';
 import '../../../sync/presentation/providers/sync_providers.dart';
 import '../../../sync/presentation/server_messages.dart';
+import '../../../sync/presentation/widgets/account_section.dart';
 import '../../../sync/presentation/widgets/server_section.dart';
 import '../../../sync/presentation/widgets/sync_status_box.dart';
 import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
@@ -39,6 +41,9 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
   @override
   void initState() {
     super.initState();
+    if (ref.read(accountSyncProvider) case final account?) {
+      unawaited(account.refresh());
+    }
     final invitePayload = widget.invitePayload;
     if (invitePayload != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -361,6 +366,8 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
   @override
   Widget build(BuildContext context) {
     final household = ref.watch(currentHouseholdProvider);
+    final server = ref.watch(serverSyncProvider);
+    final account = ref.watch(accountSyncProvider);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark,
       child: Scaffold(
@@ -397,10 +404,11 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
                           onInvite: () => _showInvite(context, ref),
                         ),
                         const SizedBox(height: 14),
-                        if (ref.watch(serverSyncProvider)
-                            case final server?) ...[
+                        if ((server, account)
+                            case (final server?, final account?)) ...[
                           ServerSection(
                             sync: server,
+                            account: account,
                             onScanInvite: () => _addThisPhone(context, ref),
                           ),
                           const SizedBox(height: 14),
@@ -408,6 +416,11 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
                         _buildSync(),
                       ],
                       const SizedBox(height: 14),
+                      if (account != null)
+                        AccountSection(
+                          account: account,
+                          householdId: current?.id,
+                        ),
                       const ReminderSettingsSection(),
                     ],
                   ),

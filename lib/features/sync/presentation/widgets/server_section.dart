@@ -1,25 +1,30 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:heladera_sync/heladera_sync.dart';
 
 import '../../../../core/theme/cafe_theme.dart';
 import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
 import '../../../household/domain/entities/household_invite.dart';
+import '../../data/account_sync.dart';
 import '../../data/server_sync.dart';
 import '../providers/sync_providers.dart';
 import '../server_messages.dart';
+import 'sign_in_dialog.dart';
 import 'sync_status_box.dart';
 
 /// Connects the household to the server and says how it is going.
 class ServerSection extends ConsumerStatefulWidget {
   const ServerSection({
     required this.sync,
+    required this.account,
     required this.onScanInvite,
     super.key,
   });
 
   final ServerSync sync;
+
+  /// Whose the household will be. Only who connects it needs one.
+  final AccountSync account;
 
   /// For a household that someone else already connected.
   final VoidCallback onScanInvite;
@@ -33,20 +38,18 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
   bool _syncing = false;
 
   Future<void> _connect() async {
+    if (!widget.account.state.isSignedIn &&
+        !await askToSignIn(context, widget.account)) {
+      return;
+    }
+    if (!mounted) return;
     final code = await showDialog<String>(
       context: context,
       builder: (_) => const _SetupCodeDialog(),
     );
     if (code == null || !mounted) return;
     setState(() => _connecting = true);
-    String? problem;
-    try {
-      await widget.sync.createHome(code);
-    } on ServerRefusal catch (refusal) {
-      problem = serverRefusalMessage(refusal.reason);
-    } catch (_) {
-      problem = 'No se pudo conectar con el servidor. Probá de nuevo.';
-    }
+    final problem = await problemAsking(() => widget.account.connectHome(code));
     if (!mounted) return;
     setState(() => _connecting = false);
     if (problem != null) {

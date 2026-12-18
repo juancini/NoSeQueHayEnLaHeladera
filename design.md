@@ -973,7 +973,7 @@ Only who connects a household needs one. The others join with an invite.
 
 - Per home: 20 phones, 20 invites at once, 5,000 products and 200 MB. A full home can
   still change and delete what it has.
-- Creating a home needs a setup code that only we know, until there are accounts.
+- Creating a home needs a setup code that only we know, until there are payments.
 - 20 wrong codes from the same address stop it from trying more for 10 minutes. Old keys
   don't count: a removed phone would block the others on its network.
 - A message can have up to 1 MB and a drawing up to 10 MB, as between phones. Big homes
@@ -993,8 +993,8 @@ Only who connects a household needs one. The others join with an invite.
 | 4 | The server tells open phones that something changed | Done |
 | 5 | Online, for our home | Ready to deploy, see `server/DEPLOY.md` |
 | 6a | Accounts on the server | Done |
-| 6b | Signing in from the app | Next |
-| 6c | Getting a home back on another phone | |
+| 6b | Signing in from the app | Done |
+| 6c | Getting a home back on another phone | Next |
 | 6d | Removing a phone | |
 | 6e | Google on Android | |
 | 7 | Payments | |
@@ -1017,11 +1017,16 @@ Only who connects a household needs one. The others join with an invite.
 - **When the server says no:** a wrong clock or a full home is shown and tried again
   later. A version that is too old isn't tried again. A phone that was removed
   disconnects and keeps its list.
-- **Getting in** is done from **Tu hogar**. The first phone connects the household with
-  the setup code. From then on its invites also carry a code for the server, in `code`,
+- **Getting in** is done from **Tu hogar**. The first phone signs in, and connects the
+  household with the setup code, in the name of that account. From then on its invites also carry a code for the server, in `code`,
   which older versions ignore. Someone new joins the household and the server with one
   scan, and someone who was already in the household only joins the server. Without a
   connection to make a code, the invite says that it is only good for the same network.
+- **The account is apart from the sync**, in `AccountSync`. It saves its key and email in
+  `local_state`, under other names, so changing household doesn't sign out, and signing
+  out stops no sync. A session that the server ended is forgotten the next time it is
+  used. **Mi cuenta** shows who is signed in and, when the home is connected but isn't
+  theirs, a button to put it in their name. Only the first one can.
 - **Changing household in the middle of a sync** stops it: reading what to send and saving
   what arrives both check that the household is still the same.
 - Sync over Wi-Fi stays on too, and both can run at once. Each one remembers when it
@@ -1062,8 +1067,13 @@ sequenceDiagram
   participant A as Ana's phone
   participant S as Server
   participant B as Beto's phone
+  A->>S: POST /account/code {email}
+  S-->>A: OK, and the code goes to Ana's email
+  A->>A: Makes up a session key
+  A->>S: POST /account/sign-in {email, code, session key}
+  S-->>A: {email}
   A->>A: Makes up its key
-  A->>S: POST /homes {home, who I am, my key} + setup code
+  A->>S: POST /homes {home, who I am, my key, name, wifi secret} + setup code + session key
   S-->>A: OK
   A->>S: POST /invites + Ana's key
   S-->>A: {code, expires in a day}
