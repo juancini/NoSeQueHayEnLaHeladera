@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.no_se_que_hay_en_la_heladera"
+    namespace = "com.heladerapp"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -16,8 +16,8 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.no_se_que_hay_en_la_heladera"
+        // For ever: with another one, it would be another app for the store and phones.
+        applicationId = "com.heladerapp"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

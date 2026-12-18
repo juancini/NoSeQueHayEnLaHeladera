@@ -1,4 +1,4 @@
-package com.example.no_se_que_hay_en_la_heladera
+package com.heladerapp
 
 import io.flutter.embedding.android.FlutterActivity
 

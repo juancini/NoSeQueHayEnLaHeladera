@@ -128,6 +128,7 @@ An app that remembers for you what needs to be bought for the house!
 
 ### Non-functional
  
+- Its id is `com.heladerapp`, on Android and iOS. It can't change once it is published.
 - Android first, iOS later (sisters have iPhones). Flutter, one codebase. iOS is on hold
   until there is a paid Apple account and a Mac, which can also be rented by the minute.
   Its code stays, so nothing new may depend on Android alone.
@@ -1049,9 +1050,9 @@ So that a new phone also gets the private lists back. Only if their owner asks f
 | 6c | Getting a home back on another phone | Done |
 | 6d | Private lists saved in the account | Done |
 | 6e | Removing a phone | Done |
-| 6f | Google on Android | Needs the app's id and a Google Cloud project |
+| 6f | Google on Android | Needs a Google Cloud project |
 | 7a | The server knows what is paid | Done |
-| 7b | Buying it with Google Play | Needs the app's id and a Google Play account |
+| 7b | Buying it with Google Play | Needs a Google Play account |
 
 ### Payments
 
