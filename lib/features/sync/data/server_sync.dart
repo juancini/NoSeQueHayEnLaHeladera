@@ -219,11 +219,19 @@ class ServerSync with WidgetsBindingObserver {
         await server.acceptInvite(code: code, memberId: account.memberId);
         await _saveConnected(account);
       }
-      await _client.syncWith(
-        server,
-        householdId: account.homeId,
-        isCurrent: isCurrent,
-      );
+      try {
+        await _client.syncWith(
+          server,
+          householdId: account.homeId,
+          isCurrent: isCurrent,
+        );
+      } finally {
+        // Even if the lists couldn't sync, or this phone would be left out of the
+        // wifi as well.
+        if (server.wifiSecret case final secret? when isCurrent()) {
+          await _useWifiSecret(account.homeId, secret);
+        }
+      }
       if (!isCurrent()) return;
       _retry = _times.firstRetry;
       _lastSyncedAt = DateTime.now();
@@ -243,6 +251,21 @@ class ServerSync with WidgetsBindingObserver {
       if (isCurrent()) _publish(ServerPhase.retrying);
     }
   }
+
+  /// It changes when someone is removed from the household, so that their phone
+  /// can't sync over wifi either.
+  Future<void> _useWifiSecret(String homeId, String secret) =>
+      _database.database.transaction((transaction) async {
+        final households = await transaction
+            .query('household', where: 'id = ?', whereArgs: [homeId]);
+        if (households.isEmpty) return;
+        await transaction.update(
+          'local_state',
+          {'value': secret},
+          where: 'key = ? AND value <> ?',
+          whereArgs: ['household_secret', secret],
+        );
+      });
 
   Future<void> _onRefusal(ServerRefusal refusal) async {
     switch (refusal.reason) {
@@ -399,6 +422,12 @@ class ServerSync with WidgetsBindingObserver {
     final account = await _account();
     if (account == null || account.invite != null) return null;
     return ServerSyncPeer(send: _send, key: account.key).createInvite();
+  }
+
+  /// The key of this phone, or null while it isn't in.
+  Future<String?> phoneKey() async {
+    final account = await _account();
+    return account?.invite == null ? account?.key : null;
   }
 
   /// Null when this phone isn't in, and has no code to try.

@@ -68,7 +68,8 @@ class AccountSync {
     }
     if (_state.email != email) _publish(AccountState(email: email));
     try {
-      final account = await _account(key).read();
+      final account =
+          await _account(key).read(phoneKey: await _server.phoneKey());
       if ((await _saved()).key != key) return false;
       _publish(
         AccountState(
@@ -153,6 +154,18 @@ class AccountSync {
 
   /// Puts the current household, already on the server, in its name.
   Future<void> linkHome() => _asOwner(_server.linkHome);
+
+  /// Takes someone out of a home of the account: their phone no longer syncs, in
+  /// any way. It keeps the lists it has.
+  Future<void> removeFromHome(String homeId, String memberId) async {
+    final key = await _session();
+    try {
+      await _account(key).removeFromHome(homeId, memberId);
+    } on ServerRefusal catch (refusal) {
+      await _onRefusal(refusal, key);
+      rethrow;
+    }
+  }
 
   /// An invite to one of the homes of the account, for a phone without any.
   Future<HouseholdInvite> returnTo(String homeId) async {

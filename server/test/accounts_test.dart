@@ -346,6 +346,140 @@ void main() {
     expectRefusal(await goBack(1, session: 9), 401, 'session');
   });
 
+  group('removing a phone', () {
+    Future<_Answer> sync(int phone) => ask(
+          'GET',
+          '/sync',
+          headers: {
+            'Authorization': 'Bearer ${_key(phone)}',
+            'X-Protocol': '$syncProtocolVersion',
+            'X-Time': '${now().millisecondsSinceEpoch}',
+          },
+        );
+    Future<_Answer> remove(int member, {required int session, int home = 1}) =>
+        ask(
+          'POST',
+          '/homes/remove',
+          data: {'home_id': _uuid(home), 'member_id': _uuid(member)},
+          headers: {'X-Session': _key(session)},
+        );
+    Future<String> invite() async => (await ask(
+          'POST',
+          '/invites',
+          headers: {'Authorization': 'Bearer ${_key(101)}'},
+        ))
+            .data['code']! as String;
+    Future<_Answer> accept(String code, int phone, {int? key}) => ask(
+          'POST',
+          '/invites/accept',
+          data: {
+            'code': code,
+            'member_id': _uuid(phone),
+            'key': _key(key ?? phone),
+          },
+        );
+
+    /// Ana's home, with the phones 101, 50 and 51.
+    setUp(() async {
+      await signIn();
+      await createHome(1, session: 1);
+      for (final phone in [50, 51]) {
+        expect((await accept(await invite(), phone)).status, 200);
+      }
+    });
+
+    test('leaves it out, and changes the wifi secret for the rest', () async {
+      expect((await sync(51)).data['wifi_secret'], _key(200));
+      final unused = await invite();
+      expect((await remove(50, session: 1)).status, 200);
+
+      expectRefusal(await sync(50), 401, 'key');
+      final secret = (await sync(51)).data['wifi_secret']! as String;
+      expect(secret, isNot(_key(200)));
+      expect(base64Url.decode(secret), hasLength(32));
+      expect((await sync(101)).data['wifi_secret'], secret);
+      // Whoever was removed may have kept one.
+      expectRefusal(await accept(unused, 50), 404, 'invite_unknown');
+      // Going back to the home brings the new one, and linking it again with an
+      // old one changes nothing.
+      expect((await linkHome(1, session: 1)).status, 200);
+      expect((await createHome(1, session: 1)).status, 200);
+      final returned = await ask(
+        'POST',
+        '/homes/return',
+        data: {'home_id': _uuid(1)},
+        headers: {'X-Session': _key(1)},
+      );
+      expect(returned.data['wifi_secret'], secret);
+
+      // With a new invite it can come back, but not with the key it had.
+      final code = await invite();
+      expectRefusal(await accept(code, 50), 409, 'phone_exists');
+      expect((await accept(code, 50, key: 60)).status, 200);
+    });
+
+    test('only the owner can, in their own home', () async {
+      await signIn(email: 'beto@example.com', key: 2);
+      await createHome(2, session: 2);
+      expectRefusal(await remove(50, session: 2), 404, 'home_unknown');
+      expectRefusal(await remove(50, session: 9), 401, 'session');
+      expectRefusal(await remove(50, session: 1, home: 2), 404, 'home_unknown');
+      expect((await sync(50)).status, 200);
+      expect((await sync(50)).data['wifi_secret'], _key(200));
+    });
+
+    test('ends the account of the owner on it, and only there', () async {
+      await signIn(key: 3);
+      await signIn(email: 'beto@example.com', key: 4);
+      Future<int> open(int session, {int? phone}) async => (await ask(
+            'GET',
+            '/account',
+            headers: {
+              'X-Session': _key(session),
+              if (phone != null) 'Authorization': 'Bearer ${_key(phone)}',
+            },
+          ))
+              .status;
+      expect(await open(1, phone: 101), 200);
+      expect(await open(3, phone: 50), 200);
+      // The account of someone else is not the owner's business.
+      expect(await open(4, phone: 50), 200);
+      // An old key doesn't matter.
+      expect(await open(1, phone: 99), 200);
+
+      await remove(50, session: 1);
+      expect(await open(3), 401);
+      expect(await open(1), 200);
+      expect(await open(4), 200);
+    });
+
+    test('stops telling it the news, and tells the rest', () async {
+      final heard = {50: <bool>[], 51: <bool>[]};
+      final ended = <int>[];
+      for (final phone in [50, 51]) {
+        ServerSyncPeer(send: sendTo(() => server), key: _key(phone))
+            .news(openTo(() => server))
+            .listen(heard[phone]!.add, onDone: () => ended.add(phone));
+      }
+      await pumpEventQueue();
+      expect(news.listenerCount, 2);
+      await remove(50, session: 1);
+      await pumpEventQueue();
+      expect(ended, [50]);
+      expect(heard[50], isNot(contains(true)));
+      expect(heard[51], contains(true));
+      expect(news.listenerCount, 1);
+    });
+
+    test('asking twice, or for someone who was only on wifi, is fine',
+        () async {
+      expect((await remove(50, session: 1)).status, 200);
+      expect((await remove(50, session: 1)).status, 200);
+      expect((await remove(77, session: 1)).status, 200);
+      expect((await sync(51)).status, 200);
+    });
+  });
+
   test('the phones of a home know whether it has an owner', () async {
     await signIn();
     await createHome(1);
@@ -572,6 +706,13 @@ void main() {
     await signIn();
     expect((await linkHome(1, session: 1)).status, 200);
     expect(await homeNames(1), ['Casa 1']);
+    // And everything that came later works with them.
+    final account = await ask(
+      'GET',
+      '/account',
+      headers: {...session(1), 'Authorization': 'Bearer ${_key(101)}'},
+    );
+    expect((account.status, account.data['has_vault']), (200, false));
   });
 
   test('no emails, codes or session keys in the log', () async {

@@ -10,6 +10,7 @@ import 'package:no_se_que_hay_en_la_heladera/core/database/app_database.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/drawing_image_storage.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/repositories/sqlite_grocery_repository.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/data/repositories/sqlite_household_repository.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/household_invite.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/account_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -67,6 +68,9 @@ class _Phone {
   /// The path whose next answer gets lost.
   String? losing;
 
+  /// The path that the server refuses.
+  String? refuses;
+
   /// Runs when the server answered, before the app knows.
   Future<void> Function(String path)? onAnswer;
 
@@ -78,6 +82,9 @@ class _Phone {
   }) async {
     sent[path] = body;
     if (!online) throw const SocketException('offline');
+    if (path == refuses) {
+      return (status: 403, body: utf8.encode('{"error":"no_space"}'));
+    }
     final answer = await _server(method, path, headers: headers, body: body);
     await onAnswer?.call(path);
     if (path == losing) {
@@ -318,6 +325,106 @@ void main() {
       refuses('home_unknown'),
     );
     expect(fresh.account.state.isSignedIn, isTrue);
+  });
+
+  test('removing someone disconnects their phone, also from the wifi',
+      () async {
+    Future<String?> secretOf(_Phone phone) =>
+        phone.database.readLocalState('household_secret');
+    await signIn(ana);
+    await ana.account.connectHome(_setupCode);
+    await beto.sync.join((await ana.sync.createInvite())!);
+    final caro = await phone('caro');
+    await caro.households
+        .joinFromQr(await ana.households.inviteQrPayload(), 'Caro');
+    await caro.sync.join((await ana.sync.createInvite())!);
+    await ana.add('Leche');
+    for (final phone in [ana, beto, caro]) {
+      await phone.sync.sync();
+    }
+    final before = await secretOf(ana);
+    expect(await secretOf(beto), before);
+
+    final betoId = (await beto.database.readLocalState('member_id'))!;
+    await ana.account.removeFromHome(await ana.homeId, betoId);
+    await ana.households.removeMember(betoId);
+    await ana.sync.sync();
+    await beto.sync.sync();
+    expect(beto.sync.state.phase, ServerPhase.disconnected);
+    expect(beto.sync.state.reason, 'key');
+    expect(await beto.products, ['Leche']);
+
+    // Even one that can't save its lists now needs the new secret.
+    caro.refuses = '/sync/manifest';
+    await caro.sync.sync();
+    expect(caro.sync.state.phase, ServerPhase.refused);
+    expect(await secretOf(caro), isNot(before));
+    caro.refuses = null;
+    await caro.sync.sync();
+    expect(await secretOf(caro), await secretOf(ana));
+    expect(await secretOf(beto), before);
+    final people = await caro.households.watchMembers().first;
+    expect(people.map((member) => member.name), ['Caro', 'Ana']);
+
+    // With a new invite everything goes back to normal.
+    final invite = HouseholdInvite.fromPayload(
+      await caro.households.inviteQrPayload(),
+    );
+    expect(invite.secret, await secretOf(ana));
+    await beto.sync.join((await caro.sync.createInvite())!);
+    expect(beto.sync.state.phase, ServerPhase.synced);
+    expect(await secretOf(beto), await secretOf(ana));
+  });
+
+  test('a lost phone can be left out of everything from the new one',
+      () async {
+    await signIn(ana);
+    await ana.account.connectHome(_setupCode);
+    final lostId = (await ana.database.readLocalState('member_id'))!;
+
+    final fresh = await phone('new');
+    await signIn(fresh);
+    final invite = await fresh.account.returnTo(await ana.homeId);
+    await fresh.households.joinFromQr(invite.toPayload(), 'Ana');
+    await fresh.sync.join(invite.serverCode!);
+    await fresh.account.refresh();
+    await fresh.account.removeFromHome(await fresh.homeId, lostId);
+
+    // Whoever found it can't come back with the account either.
+    await ana.account.refresh();
+    expect(ana.account.state.isSignedIn, isFalse);
+    await expectLater(
+      ana.account.returnTo(await fresh.homeId),
+      refuses('session'),
+    );
+    await ana.sync.sync();
+    expect(ana.sync.state.reason, 'key');
+    await fresh.account.refresh();
+    expect(fresh.account.state.isSignedIn, isTrue);
+    await fresh.sync.sync();
+    expect(fresh.sync.state.phase, ServerPhase.synced);
+  });
+
+  test('a new secret is only for the home it came from', () async {
+    await signIn(ana);
+    await ana.account.connectHome(_setupCode);
+    await beto.sync.join((await ana.sync.createInvite())!);
+    await ana.account.removeFromHome(
+      await ana.homeId,
+      '00000000-0000-4000-8000-000000000000',
+    );
+    // It moves to another home while the answer is on its way.
+    beto.onAnswer = (path) async {
+      if (path != '/sync') return;
+      beto.onAnswer = null;
+      await beto.households.createHousehold('Otra', 'Beto');
+    };
+    await beto.sync.sync();
+    await ana.sync.sync();
+    expect(
+      await beto.database.readLocalState('household_secret'),
+      isNot(await ana.database.readLocalState('household_secret')),
+    );
   });
 
   test('everyone finds out that the home has an owner', () async {

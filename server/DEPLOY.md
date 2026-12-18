@@ -89,3 +89,6 @@ Para recuperar una copia:
 
    Sin él, los teléfonos creen que el servidor sabe cosas que la copia no tiene, y no se
    las vuelven a mandar.
+
+3. Si después de esa copia sacaste a alguien de un hogar, vuelve a estar adentro. Sacalo
+   de nuevo.

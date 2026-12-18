@@ -81,6 +81,9 @@ recuperar una copia del disco. Para ponerlo en internet, mirá [DEPLOY.md](DEPLO
 - `POST /homes/return`: a quien es dueño de un hogar, lo que necesita para volver a entrar
   desde un teléfono nuevo: su nombre, su secreto del wifi y un código como los de
   `/invites`.
+- `POST /homes/remove`: a quien es dueño de un hogar, le permite sacar a alguien. Su clave
+  y las invitaciones sin usar dejan de servir, y los demás reciben otro secreto del wifi en
+  `GET /sync`.
 - `POST /account/code`: manda un código de 6 números a un email. Sirve 10 minutos.
 - `POST /account/sign-in`: entra con ese código. La primera vez crea la cuenta.
 - `GET /account`: el email y los hogares de la cuenta.

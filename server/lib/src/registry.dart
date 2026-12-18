@@ -127,6 +127,8 @@ class Registry {
         throw const Refusal(403, 'too_many_homes');
       }
     }
+    // Asking again changes nothing. The secret may have changed since then.
+    if (owner != null) return;
     await transaction.update(
       'home',
       {
@@ -139,14 +141,49 @@ class Registry {
     );
   }
 
-  /// Whether the home is of some account.
-  Future<bool> hasOwner(String homeId) async => (await _database.query(
-        'home',
-        columns: ['id'],
-        where: 'id = ? AND owner_id IS NOT NULL',
-        whereArgs: [homeId],
-      ))
-          .isNotEmpty;
+  /// What the phones of a home have to use to sync over wifi. Null when it has no
+  /// owner: then only the phones know it, and nobody can be removed.
+  Future<String?> wifiSecretOf(String homeId) async {
+    final homes = await _database.query(
+      'home',
+      columns: ['wifi_secret'],
+      where: 'id = ? AND owner_id IS NOT NULL',
+      whereArgs: [homeId],
+    );
+    return homes.isEmpty ? null : homes.first['wifi_secret'] as String?;
+  }
+
+  /// Takes [phone] out of a home of [owner], in every way it could come back: its
+  /// key, the invites that nobody used, the session of the owner on it, and the
+  /// secret of the wifi, which changes for the rest.
+  Future<void> removeFromHome(
+    SignedInAccount owner,
+    ConnectedPhone phone,
+  ) =>
+      _database.transaction((transaction) async {
+        final random = Random.secure();
+        final count = await transaction.update(
+          'home',
+          {
+            'wifi_secret': base64Url
+                .encode(List.generate(32, (_) => random.nextInt(256))),
+          },
+          where: 'id = ? AND owner_id = ?',
+          whereArgs: [phone.homeId, owner.id],
+        );
+        if (count == 0) throw const Refusal(404, 'home_unknown');
+        await _removePhone(transaction, phone);
+        await transaction.delete(
+          'invite',
+          where: 'home_id = ? AND used_at IS NULL',
+          whereArgs: [phone.homeId],
+        );
+        await transaction.delete(
+          'session',
+          where: 'account_id = ? AND home_id = ? AND member_id = ?',
+          whereArgs: [owner.id, phone.homeId, phone.memberId],
+        );
+      });
 
   /// All that a phone with nothing needs to get into a home of [account]: the
   /// same as in an invite made by another phone.
@@ -266,7 +303,11 @@ class Registry {
   }
 
   /// Its key stops working. A new invite can let it in again.
-  Future<void> removePhone(ConnectedPhone phone) => _database.update(
+  Future<void> removePhone(ConnectedPhone phone) =>
+      _removePhone(_database, phone);
+
+  Future<void> _removePhone(DatabaseExecutor database, ConnectedPhone phone) =>
+      database.update(
         'phone',
         {'removed_at': _millis},
         where: 'home_id = ? AND member_id = ? AND removed_at IS NULL',

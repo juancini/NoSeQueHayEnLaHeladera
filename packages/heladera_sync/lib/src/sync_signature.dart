@@ -55,5 +55,7 @@ class SyncAuthenticationException implements Exception {
   const SyncAuthenticationException();
 
   @override
-  String toString() => 'El otro dispositivo no pudo autenticarse';
+  String toString() => 'ese teléfono ya no está en el hogar, o todavía no se '
+      'enteró de que alguien salió. Si sigue en el hogar, abrí la app ahí con '
+      'internet';
 }

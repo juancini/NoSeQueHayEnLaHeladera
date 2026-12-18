@@ -6,6 +6,9 @@ import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
 import '../../../groceries/presentation/pages/draw_product_image_page.dart';
 import '../../../groceries/presentation/providers/grocery_providers.dart';
+import '../../../sync/data/server_sync.dart';
+import '../../../sync/presentation/providers/sync_providers.dart';
+import '../../../sync/presentation/server_messages.dart';
 import '../../domain/entities/member.dart';
 import '../providers/household_providers.dart';
 import 'member_avatar.dart';
@@ -17,7 +20,7 @@ class PeopleSection extends ConsumerWidget {
   final VoidCallback onInvite;
 
   Future<void> _drawMe(BuildContext context, WidgetRef ref, Member me) async {
-    await _change(context, () async {
+    await _change(ScaffoldMessenger.of(context), () async {
       final drawing = await loadEditableDrawing(
         ref.read(drawingImageStorageProvider),
         me.imageSrc,
@@ -33,20 +36,40 @@ class PeopleSection extends ConsumerWidget {
     });
   }
 
+  /// Only who has the household in their name can disconnect a phone. The others
+  /// can only tidy the list.
   Future<void> _offerToRemove(
     BuildContext context,
     WidgetRef ref,
     Member member,
   ) async {
+    final account = ref.read(accountSyncProvider);
+    final households = ref.read(householdRepositoryProvider);
+    final household = account == null ? null : await households.current();
+    if (!context.mounted) return;
+    final isOwner = household != null &&
+        account != null &&
+        (account.state.owns(household.id) ?? false);
+    final phase = ref.read(serverSyncProvider)?.state.phase;
+    final isConnected = phase != null && phase != ServerPhase.disconnected;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(member.name),
+        title: Text(isOwner ? '¿Quitar a ${member.name}?' : member.name),
         scrollable: true,
-        content: const Text(
-          '¿Ya no está en el hogar? Podés quitar a esta persona de la lista, '
-          'para todos.\n\nNo desconecta su teléfono: si sigue en el hogar, '
-          'vuelve a aparecer.',
+        content: Text(
+          isOwner
+              ? 'Su teléfono deja de sincronizarse con el hogar, por internet y '
+                  'por wifi. Se queda con las listas que ya tiene. Si es un '
+                  'teléfono tuyo, también se cierra tu cuenta ahí.\n\n'
+                  'Las invitaciones sin usar dejan de servir, y quien solo '
+                  'sincroniza por wifi va a necesitar una nueva.'
+              : '¿Ya no está en el hogar? Podés quitar a esta persona de la '
+                  'lista, para todos.\n\nNo desconecta su teléfono: si sigue en '
+                  'el hogar, vuelve a aparecer.'
+                  '${isConnected ? ' Para desconectarlo, tiene que entrar a su '
+                      'cuenta quien tiene el hogar a su nombre.' : ''}',
         ),
         actions: [
           TextButton(
@@ -55,27 +78,41 @@ class PeopleSection extends ConsumerWidget {
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Quitar de la lista'),
+            style: isOwner
+                ? TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                  )
+                : null,
+            child: Text(isOwner ? 'Quitar del hogar' : 'Quitar de la lista'),
           ),
         ],
       ),
     );
     if (confirmed != true || !context.mounted) return;
-    await _change(
-      context,
-      () => ref.read(householdRepositoryProvider).removeMember(member.id),
-    );
+    final messenger = ScaffoldMessenger.of(context);
+    if (isOwner) {
+      final problem = await problemAsking(
+        () => account.removeFromHome(household.id, member.id),
+      );
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(problem ?? '${member.name} ya no está en el hogar.'),
+        ),
+      );
+      // Off the list too, but only if the phone is really out.
+      if (problem != null) return;
+    }
+    await _change(messenger, () => households.removeMember(member.id));
   }
 
   Future<void> _change(
-    BuildContext context,
+    ScaffoldMessengerState messenger,
     Future<void> Function() change,
   ) async {
     try {
       await change();
     } catch (error) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(content: Text('No se pudo guardar el cambio: $error')),
       );
     }

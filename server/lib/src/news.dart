@@ -78,6 +78,15 @@ class News {
     }
   }
 
+  /// For a phone that is no longer in.
+  void closePhone(ConnectedPhone phone) {
+    final listeners = _homes[phone.homeId];
+    for (final listener in [...?listeners?.remove(phone.memberId)]) {
+      unawaited(listener.close());
+    }
+    if (listeners?.isEmpty ?? false) _homes.remove(phone.homeId);
+  }
+
   /// For a home that no longer exists.
   void closeHome(String homeId) {
     for (final listener in _all(_homes.remove(homeId) ?? const {}).toList()) {

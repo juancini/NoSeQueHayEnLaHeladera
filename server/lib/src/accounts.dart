@@ -198,6 +198,19 @@ class Accounts {
     );
   }
 
+  /// Notes that the session with [key] is on the phone of [memberId].
+  Future<void> seenOn(
+    String key, {
+    required String homeId,
+    required String memberId,
+  }) =>
+      _database.update(
+        'session',
+        {'home_id': homeId, 'member_id': memberId},
+        where: 'key_hash = ? AND (home_id IS NOT ? OR member_id IS NOT ?)',
+        whereArgs: [fingerprint(key), homeId, memberId],
+      );
+
   Future<void> signOut(String key) => _database.delete(
         'session',
         where: 'key_hash = ?',

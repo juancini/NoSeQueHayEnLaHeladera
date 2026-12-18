@@ -255,10 +255,13 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     bool isReturning = false,
   }) async {
     final server = ref.read(serverSyncProvider);
+    final account = ref.read(accountSyncProvider);
     final code = invite.serverCode;
     if (server == null || code == null) return;
     final messenger = ScaffoldMessenger.of(context);
     await server.join(code);
+    // So that the server knows on which phone the account is.
+    await account?.refresh();
     messenger.showSnackBar(
       SnackBar(
         content: Text(

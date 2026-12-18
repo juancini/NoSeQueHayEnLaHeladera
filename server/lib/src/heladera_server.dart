@@ -138,6 +138,19 @@ class HeladeraServer {
           'code': invite.code,
         });
 
+      case ('POST', '/homes/remove'):
+        final data = await _read(request);
+        final owner = await _signedIn(request);
+        final phone = ConnectedPhone(
+          homeId: _id(data, 'home_id'),
+          memberId: _id(data, 'member_id'),
+        );
+        await _registry.removeFromHome(owner, phone);
+        _news.closePhone(phone);
+        // So that the rest get the new secret now.
+        _news.tellOthers(phone);
+        return _json(200, const {});
+
       case ('POST', '/invites'):
         final invite = await _registry.createInvite(await _phone(request));
         return _json(200, {
@@ -205,6 +218,14 @@ class HeladeraServer {
 
       case ('GET', '/account'):
         final account = await _signedIn(request);
+        // If it is on a phone of a home, removing it from there also ends this.
+        if (await _phoneOrNull(request) case final phone?) {
+          await accounts.seenOn(
+            request.headers[_sessionHeader]!,
+            homeId: phone.homeId,
+            memberId: phone.memberId,
+          );
+        }
         return _json(200, {
           'email': account.email,
           'has_vault': await _registry.vaults.has(account),
@@ -323,11 +344,15 @@ class HeladeraServer {
     try {
       switch ((request.method, path)) {
         case ('GET', '/sync'):
-          final hasOwner = await _registry.hasOwner(phone.homeId);
+          final wifiSecret = await _registry.wifiSecretOf(phone.homeId);
           return await _homes.use(
             phone.homeId,
-            (home) async =>
-                _json(200, {'id': home.copyId, 'has_owner': hasOwner}),
+            (home) async => _json(200, {
+              'id': home.copyId,
+              'has_owner': wifiSecret != null,
+              // It changes when someone is removed.
+              'wifi_secret': wifiSecret,
+            }),
           );
 
         case ('POST', '/sync/manifest'):
@@ -443,13 +468,15 @@ class HeladeraServer {
     );
   }
 
-  Future<ConnectedPhone> _phone(Request request) async {
+  Future<ConnectedPhone> _phone(Request request) async =>
+      await _phoneOrNull(request) ?? (throw const Refusal(401, 'key'));
+
+  Future<ConnectedPhone?> _phoneOrNull(Request request) async {
     const scheme = 'Bearer ';
     final header = request.headers['authorization'] ?? '';
-    final phone = header.startsWith(scheme)
+    return header.startsWith(scheme)
         ? await _registry.phoneWithKey(header.substring(scheme.length))
         : null;
-    return phone ?? (throw const Refusal(401, 'key'));
   }
 
   Future<Uint8List> _readBytes(Request request, int maxBytes) async {

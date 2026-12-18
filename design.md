@@ -945,7 +945,7 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
   - **Homes:** their id and when they were created. With an owner, also which account
     it is, their name, and their wifi secret.
   - **Accounts:** their email and when they were created, and a fingerprint of the key of
-    each phone where they are signed in.
+    each phone where they are signed in, with which phone of which home it is.
   - **Sign-in codes:** the fingerprint of the last one for each email, when it was sent,
     how many times it was tried, and how many were sent that day.
   - **Phones:** which home and member each one is, the fingerprint of its key, and when
@@ -978,6 +978,15 @@ Only who connects a household needs one. The others join with an invite.
   person off the list. Private lists come back apart, with a recovery code.
 - **The phones know whether their home has an owner**, not who it is, so that nobody thinks
   they need an account when someone already has one.
+- **The owner can take someone out of their home**, in Personas. It closes every way back
+  at once: the key of that phone, the invites nobody used, the account of the owner if it
+  was open there (as in a lost phone), and the wifi secret. The phone keeps its lists.
+  - The server makes up the new secret and tells the rest to sync, and each answer to
+    `GET /sync` says which one to use. A phone that was off gets it the next time it
+    reaches the server. Until then it can't sync over wifi with the ones that have it.
+  - A phone that only syncs over wifi is left out too, and needs a new invite.
+  - Someone who isn't the owner can only take people off the list.
+  - If Android copied the app to a new phone, both have the same key and go out together.
 - **Deleting the account deletes its homes** from the server, and ends the sync of all
   their phones. Each one keeps its lists, and wifi sync goes on.
 
@@ -1039,8 +1048,8 @@ So that a new phone also gets the private lists back. Only if their owner asks f
 | 6b | Signing in from the app | Done |
 | 6c | Getting a home back on another phone | Done |
 | 6d | Private lists saved in the account | Done |
-| 6e | Removing a phone | Next |
-| 6f | Google on Android | |
+| 6e | Removing a phone | Done |
+| 6f | Google on Android | Needs the app's id and a Google Cloud project |
 | 7 | Payments | |
 
 ### Payments (not built yet)

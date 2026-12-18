@@ -3,17 +3,22 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:heladera_sync/heladera_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/drawing_image_storage.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/data/sticker_svg.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/domain/entities/sticker_drawing.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/providers/grocery_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/widgets/sticker_shine.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/groceries/presentation/widgets/sticker_view.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/household.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/member.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/repositories/household_repository.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/widgets/member_avatar.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/widgets/people_section.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/sync/data/account_sync.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
 
 final _face = StickerDrawing([
   StickerShape.fromPoints(
@@ -34,6 +39,41 @@ class _Households implements HouseholdRepository {
 
   @override
   Future<void> removeMember(String id) async => removed.add(id);
+
+  @override
+  Future<Household?> current() async =>
+      const Household(id: 'home', name: 'Casa');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Account implements AccountSync {
+  _Account(this.state);
+
+  final List<(String, String)> removed = [];
+
+  /// Thrown by the next request, if any.
+  Object? problem;
+
+  @override
+  final AccountState state;
+
+  @override
+  Future<void> removeFromHome(String homeId, String memberId) async {
+    if (problem case final problem?) throw problem;
+    removed.add((homeId, memberId));
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Server implements ServerSync {
+  _Server(this.state);
+
+  @override
+  final ServerState state;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -63,6 +103,8 @@ void main() {
     WidgetTester tester,
     List<Member> members, {
     Size size = const Size(400, 900),
+    AccountSync? account,
+    ServerPhase? server,
   }) async {
     tester.view
       ..physicalSize = size
@@ -77,6 +119,10 @@ void main() {
           householdRepositoryProvider.overrideWithValue(households),
           drawingImageStorageProvider.overrideWithValue(_Drawings()),
           membersProvider.overrideWith((ref) => Stream.value(members)),
+          accountSyncProvider.overrideWithValue(account),
+          serverSyncProvider.overrideWithValue(
+            server == null ? null : _Server(ServerState(server)),
+          ),
         ],
         child: MaterialApp(
           home: Scaffold(
@@ -168,6 +214,69 @@ void main() {
     await tap(tester, find.text('Beto'));
     await tap(tester, find.text('Quitar de la lista'));
     expect(households.removed, ['b']);
+  });
+
+  testWidgets('the owner takes them out of the home, phone included',
+      (tester) async {
+    final account = _Account(
+      const AccountState(
+        email: 'ana@example.com',
+        homes: [(id: 'home', name: 'Casa')],
+      ),
+    );
+    final (households, _) = await open(
+      tester,
+      const [ana, beto],
+      account: account,
+      server: ServerPhase.synced,
+    );
+    await tap(tester, find.text('Beto'));
+    expect(find.text('¿Quitar a Beto?'), findsOneWidget);
+    expect(find.textContaining('por internet y por wifi'), findsOneWidget);
+    await tap(tester, find.text('Cerrar'));
+    expect(account.removed, isEmpty);
+
+    // Without a connection nothing changes, not even the list.
+    account.problem = const ServerRefusal(404, 'home_unknown');
+    await tap(tester, find.text('Beto'));
+    await tap(tester, find.text('Quitar del hogar'));
+    expect(find.textContaining('ya no está a tu nombre'), findsOneWidget);
+    expect(households.removed, isEmpty);
+    ScaffoldMessenger.of(tester.element(find.byType(PeopleSection)))
+        .removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+
+    account.problem = null;
+    await tap(tester, find.text('Beto'));
+    await tap(tester, find.text('Quitar del hogar'));
+    expect(account.removed, [('home', 'b')]);
+    expect(households.removed, ['b']);
+    expect(find.text('Beto ya no está en el hogar.'), findsOneWidget);
+  });
+
+  testWidgets('who is not the owner is told who can', (tester) async {
+    for (final (homes, server, says) in [
+      (const <ServerHome>[], ServerPhase.synced, true),
+      (const [(id: 'other', name: 'Playa')], ServerPhase.retrying, true),
+      (null, ServerPhase.disconnected, false),
+    ]) {
+      final account =
+          _Account(AccountState(email: 'beto@example.com', homes: homes));
+      final (households, _) = await open(
+        tester,
+        const [ana, beto],
+        account: account,
+        server: server,
+      );
+      await tap(tester, find.text('Beto'));
+      expect(
+        find.textContaining('quien tiene el hogar a su nombre'),
+        says ? findsOneWidget : findsNothing,
+      );
+      await tap(tester, find.text('Quitar de la lista'));
+      expect(account.removed, isEmpty);
+      expect(households.removed, ['b']);
+    }
   });
 
   testWidgets('a big household fits a narrow phone with large text',

@@ -41,10 +41,16 @@ class ServerSyncPeer implements SyncPeer {
   bool? get hasOwner => _hasOwner;
   bool? _hasOwner;
 
+  /// What the phones of the household have to use over wifi from now on. Null
+  /// until it syncs, and when the household has no owner.
+  String? get wifiSecret => _wifiSecret;
+  String? _wifiSecret;
+
   @override
   Future<String> identify() async {
     final answer = await _ask('GET', '/sync');
     _hasOwner = answer['has_owner'] as bool?;
+    _wifiSecret = answer['wifi_secret'] as String?;
     final id = answer['id'];
     if (id is! String || id.isEmpty) {
       throw const FormatException('La respuesta del servidor no es válida');
@@ -260,9 +266,14 @@ class ServerAccount {
         }),
       );
 
+  /// With the [phoneKey] that this phone uses to sync, the server knows that the
+  /// session is on it, and ends it if the phone is removed from the home.
   Future<({String email, List<ServerHome> homes, bool hasVault})>
-      read() async {
-    final answer = await _ask('GET', '/account');
+      read({String? phoneKey}) async {
+    final answer = await _askJson(_send, 'GET', '/account', {
+      _header: _key,
+      if (phoneKey != null) HttpHeaders.authorizationHeader: 'Bearer $phoneKey',
+    });
     return (
       email: _email(answer),
       homes: [
@@ -359,6 +370,14 @@ class ServerAccount {
     }
     throw const FormatException('La respuesta del servidor no es válida');
   }
+
+  /// Takes someone out of a home of the account. Their phone no longer syncs, and
+  /// the others get a new wifi secret the next time they do.
+  Future<void> removeFromHome(String homeId, String memberId) => _ask(
+        'POST',
+        '/homes/remove',
+        {'home_id': homeId, 'member_id': memberId},
+      );
 
   Future<void> signOut() => _ask('POST', '/account/sign-out');
 

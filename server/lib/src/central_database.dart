@@ -9,15 +9,17 @@ Future<Database> openCentralDatabase(DatabaseFactory factory, String path) =>
     factory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 3,
+        version: 4,
         onCreate: (db, version) async {
           await _createHomes(db);
           await _addAccounts(db);
           await _addVaults(db);
+          await _addSessionPhones(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) await _addAccounts(db);
           if (oldVersion < 3) await _addVaults(db);
+          if (oldVersion < 4) await _addSessionPhones(db);
         },
       ),
     );
@@ -112,4 +114,10 @@ Future<void> _addVaults(Database db) async {
       PRIMARY KEY (account_id, name)
     )
   ''');
+}
+
+/// Which phone of a home each session is on, to end it when that phone is removed.
+Future<void> _addSessionPhones(Database db) async {
+  await db.execute('ALTER TABLE session ADD COLUMN home_id TEXT');
+  await db.execute('ALTER TABLE session ADD COLUMN member_id TEXT');
 }
