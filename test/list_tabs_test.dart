@@ -17,6 +17,8 @@ import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shop
 import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/repositories/list_repository.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/lists/presentation/providers/list_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/lists/presentation/widgets/list_color_picker.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/vault/data/vault_sync.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/vault/presentation/providers/vault_providers.dart';
 
 ShoppingList _list(
   String name, {
@@ -147,11 +149,23 @@ class _Placements implements StickerPlacementRepository {
   Future<void> save(Map<String, StickerPlacement> placements) async {}
 }
 
+/// The private lists are saved in the account, or not.
+class _Vault implements VaultSync {
+  _Vault({required this.isOn});
+
+  @override
+  final bool isOn;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 Future<void> _pump(
   WidgetTester tester,
   _Lists lists, {
   _Groceries? groceries,
   bool household = true,
+  VaultSync? vault,
   Size size = const Size(400, 800),
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -161,6 +175,7 @@ Future<void> _pump(
     ProviderScope(
       overrides: [
         listRepositoryProvider.overrideWithValue(lists),
+        vaultSyncProvider.overrideWithValue(vault),
         groceryRepositoryProvider.overrideWithValue(groceries ?? _Groceries()),
         stickerPlacementRepositoryProvider.overrideWithValue(_Placements()),
         // Every list has a product named after it.
@@ -209,7 +224,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('En Regalos'), findsOneWidget);
     expect(find.text('En Súper'), findsNothing);
-    expect(find.text('Solo en este teléfono'), findsOneWidget);
+    expect(find.text('Solo la ves vos'), findsOneWidget);
     expect(find.text('Casa'), findsNothing);
     expect(lists.lastOpen, 'Regalos');
   });
@@ -235,7 +250,7 @@ void main() {
     await tester.pump();
     await _tap(tester, find.text('Crear'));
     expect(find.text('En Navidad'), findsOneWidget);
-    expect(find.text('Solo en este teléfono'), findsOneWidget);
+    expect(find.text('Solo la ves vos'), findsOneWidget);
   });
 
   testWidgets('a new list can be for the household', (tester) async {
@@ -255,13 +270,13 @@ void main() {
     await _tap(tester, find.text('Compartir con mi hogar'));
     expect(find.textContaining('Casa van a ver'), findsOneWidget);
     await _tap(tester, find.text('Cancelar'));
-    expect(find.text('Solo en este teléfono'), findsOneWidget);
+    expect(find.text('Solo la ves vos'), findsOneWidget);
 
     await _tap(tester, find.text('Regalos'));
     await _tap(tester, find.text('Compartir con mi hogar'));
     await _tap(tester, find.text('Compartir'));
     expect(find.text('Casa'), findsOneWidget);
-    expect(find.text('Solo en este teléfono'), findsNothing);
+    expect(find.text('Solo la ves vos'), findsNothing);
 
     await _tap(tester, find.text('Regalos'));
     expect(find.text('Eliminar lista'), findsOneWidget);
@@ -293,6 +308,25 @@ void main() {
     await _tap(tester, find.text('Eliminar'));
     expect(find.text('Reyes'), findsNothing);
     expect(find.text('En Súper'), findsOneWidget);
+  });
+
+  testWidgets('deleting a private list says where else it is deleted from',
+      (tester) async {
+    for (final isOn in [true, false]) {
+      await tester.pumpWidget(const SizedBox());
+      await _pump(tester, _Lists([gifts]), vault: _Vault(isOn: isOn));
+      await tester.longPress(find.text('Regalos'));
+      await tester.pumpAndSettle();
+      await _tap(tester, find.text('Eliminar lista'));
+      expect(
+        find.textContaining('también de tu cuenta'),
+        isOn ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.textContaining('No hay otra copia'),
+        isOn ? findsNothing : findsOneWidget,
+      );
+    }
   });
 
   testWidgets('the color of the paper is chosen and changed', (tester) async {
@@ -375,7 +409,7 @@ void main() {
     await _tap(tester, find.text('Mi hogar'));
     await _tap(tester, find.text('Crear'));
     expect(find.text('En Mías'), findsOneWidget);
-    expect(find.text('Solo en este teléfono'), findsOneWidget);
+    expect(find.text('Solo la ves vos'), findsOneWidget);
   });
 
   testWidgets('many tabs and large text fit a narrow phone', (tester) async {

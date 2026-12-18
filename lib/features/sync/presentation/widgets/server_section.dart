@@ -83,7 +83,7 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
   List<Widget> _buildDisconnected(BuildContext context, ServerState state) => [
         const Text(
           'Conectá el hogar y las listas compartidas se ponen al día solas, '
-          'estés donde estés. Las privadas no salen de este teléfono.',
+          'estés donde estés. Las privadas no se comparten con nadie.',
         ),
         const SizedBox(height: 12),
         if (state.reason != null) ...[

@@ -46,7 +46,8 @@ repositorios Dart locales, nunca mediante HTTP.
   después y se sincronizan; todos los teléfonos del hogar necesitan esta versión
   para volver a sincronizar entre sí.
 - Varias listas, cada una en su página del cuaderno: compartidas con el hogar o
-  privadas, que nunca salen del teléfono y se pueden compartir más adelante. Pueden
+  privadas, que no ve nadie más y se pueden compartir más adelante. Quien tiene una
+  cuenta puede guardarlas ahí, cifradas, para recuperarlas en otro teléfono. Pueden
   ser de cosas que se vuelven a acabar o que se compran una sola vez, como regalos.
 - Duración sugerida de 3, 5 o 7 días, o un valor personalizado.
 - Recordatorios locales configurables por días y hora; avisan solo cuando hay

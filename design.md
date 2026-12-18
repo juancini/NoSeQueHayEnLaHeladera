@@ -975,7 +975,7 @@ Only who connects a household needs one. The others join with an invite.
 - **Coming back on a new phone is an invite to oneself.** The owner asks for their home
   and gets what an invite has: its name, its wifi secret and a code for the server. From
   there on it is joining, so they are someone new for the household, and take the old
-  person off the list. Private lists were only on the other phone.
+  person off the list. Private lists come back apart, with a recovery code.
 - **The phones know whether their home has an owner**, not who it is, so that nobody thinks
   they need an account when someone already has one.
 - **Deleting the account deletes its homes** from the server, and ends the sync of all
@@ -1006,6 +1006,8 @@ So that a new phone also gets the private lists back. Only if their owner asks f
 - **Signing out stops it, and the key stays** on the phone, which has the lists anyway. The
   same person can go on without the code, and another account never gets them. Deleting the
   account forgets the key.
+- **On the screen** it is **Mis listas privadas**, in Tu hogar. It only shows to who can
+  use it, nothing is saved until they ask, and the code can be seen again at any time.
 - **Only for accounts with a home here**, up to 50 MB, until there are payments. Getting
   them back is always possible.
 
@@ -1035,8 +1037,8 @@ So that a new phone also gets the private lists back. Only if their owner asks f
 | 6a | Accounts on the server | Done |
 | 6b | Signing in from the app | Done |
 | 6c | Getting a home back on another phone | Done |
-| 6d | Private lists saved in the account | Saving them is done, the screens are next |
-| 6e | Removing a phone | |
+| 6d | Private lists saved in the account | Done |
+| 6e | Removing a phone | Next |
 | 6f | Google on Android | |
 | 7 | Payments | |
 

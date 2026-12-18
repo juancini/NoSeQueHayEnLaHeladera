@@ -18,6 +18,7 @@ import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/sync_service.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/widgets/server_section.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/vault/presentation/providers/vault_providers.dart';
 
 const _code = 'AbCdEfGhIjKlMnOpQrStUvWx';
 final _invite = HouseholdInvite(
@@ -97,6 +98,7 @@ class _Account implements AccountSync {
 
   /// The homes that the server says it has, or null when it can't be reached.
   List<ServerHome>? homes = const [];
+  bool hasVault = false;
 
   @override
   AccountState state;
@@ -116,7 +118,9 @@ class _Account implements AccountSync {
   @override
   Future<bool> refresh() async {
     if (!state.isSignedIn || homes == null) return false;
-    publish(AccountState(email: state.email, homes: homes));
+    publish(
+      AccountState(email: state.email, homes: homes, hasVault: hasVault),
+    );
     return true;
   }
 
@@ -200,6 +204,8 @@ void main() {
           syncStateProvider.overrideWith((ref) => Stream.value(SyncState.idle)),
           serverSyncProvider.overrideWithValue(withServer ? server : null),
           accountSyncProvider.overrideWithValue(withServer ? account : null),
+          // It has its own tests.
+          vaultSyncProvider.overrideWithValue(null),
           remindersProvider.overrideWith(
             (ref) => Stream.value(const <ReminderSchedule>[]),
           ),
@@ -485,7 +491,7 @@ void main() {
     await tester.enterText(find.byType(TextField), '123456');
     await tap(tester, 'Entrar');
     expect(find.text('Playa'), findsOneWidget);
-    expect(find.textContaining('Las privadas solo estaban'), findsOneWidget);
+    expect(find.textContaining('Si habías guardado las privadas'), findsOneWidget);
 
     // Nothing happens until it has a name.
     await tap(tester, 'Casa');
@@ -563,8 +569,18 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.textContaining('No se pudo conectar'), findsOneWidget);
 
-    account.homes = const [];
+    account
+      ..homes = mine
+      ..hasVault = true;
     await tap(tester, 'Eliminar mi cuenta');
+    expect(find.textContaining('las listas privadas que'), findsOneWidget);
+    await tap(tester, 'Cancelar');
+
+    account
+      ..homes = const []
+      ..hasVault = false;
+    await tap(tester, 'Eliminar mi cuenta');
+    expect(find.textContaining('listas privadas'), findsNothing);
     expect(find.textContaining('No hay hogares a tu nombre'), findsOneWidget);
     await tap(tester, 'Eliminar');
     expect(server.calls, ['delete']);

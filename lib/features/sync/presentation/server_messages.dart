@@ -41,6 +41,13 @@ String serverRefusalMessage(String reason) => switch (reason) {
       'home_owned' => 'Este hogar ya está a nombre de otra cuenta.',
       'too_many_homes' => 'Tu cuenta ya tiene $maxOwnedHomes hogares, que es '
           'el máximo.',
+      'vault_not_covered' => 'Para guardar tus listas privadas tiene que haber '
+          'un hogar a tu nombre.',
+      'vault_empty' => 'Ya no hay listas privadas guardadas en tu cuenta.',
+      'vault_full' => 'Tus listas privadas ocupan demasiado. Eliminá algunos '
+          'productos con dibujo.',
+      'vault_changed' => 'Se estaban guardando desde otro teléfono. Probá de '
+          'nuevo.',
       _ => 'El servidor no pudo sincronizar ($reason).',
     };
 
@@ -59,14 +66,18 @@ String serverStateMessage(ServerState state) => switch (state.phase) {
 const noConnectionMessage =
     'No se pudo conectar con el servidor. Probá de nuevo.';
 
-/// Does [action], and returns what to tell the person if it didn't work.
-Future<String?> problemAsking(Future<void> Function() action) async {
+/// Does [action], and returns what to tell the person if it didn't work. [orElse]
+/// explains what only who asks knows about.
+Future<String?> problemAsking(
+  Future<void> Function() action, {
+  String? Function(Object error)? orElse,
+}) async {
   try {
     await action();
     return null;
   } on ServerRefusal catch (refusal) {
     return serverRefusalMessage(refusal.reason);
-  } catch (_) {
-    return noConnectionMessage;
+  } catch (error) {
+    return orElse?.call(error) ?? noConnectionMessage;
   }
 }

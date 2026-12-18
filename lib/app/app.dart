@@ -15,6 +15,7 @@ import '../features/household/domain/entities/household.dart';
 import '../features/household/presentation/providers/household_providers.dart';
 import '../features/reminders/presentation/providers/reminder_providers.dart';
 import '../features/sync/presentation/providers/sync_providers.dart';
+import '../features/vault/presentation/providers/vault_providers.dart';
 
 class HeladeraApp extends ConsumerStatefulWidget {
   const HeladeraApp({super.key});
@@ -59,6 +60,10 @@ class _HeladeraAppState extends ConsumerState<HeladeraApp>
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_openInitialLink());
+      // The private lists of whoever is signed in, with or without a household.
+      if (ref.read(vaultSyncProvider) case final vault?) {
+        unawaited(vault.sync());
+      }
     });
   }
 

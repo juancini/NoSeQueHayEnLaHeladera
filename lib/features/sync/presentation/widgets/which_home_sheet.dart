@@ -18,8 +18,8 @@ Future<String?> askWhichHome(BuildContext context, List<ServerHome> homes) =>
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 subtitle: const Text(
-                  'Vuelven las listas compartidas. Las privadas solo estaban '
-                  'en el otro teléfono.',
+                  'Vuelven las listas compartidas. Si habías guardado las '
+                  'privadas, después las traés con tu código.',
                 ),
               ),
               for (final home in homes)

@@ -22,6 +22,8 @@ import '../../../sync/presentation/widgets/sign_in_dialog.dart';
 import '../../../sync/presentation/widgets/sync_status_box.dart';
 import '../../../sync/presentation/widgets/which_home_sheet.dart';
 import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
+import '../../../vault/presentation/providers/vault_providers.dart';
+import '../../../vault/presentation/widgets/vault_section.dart';
 import '../../domain/entities/household_invite.dart';
 import '../providers/household_providers.dart';
 import '../widgets/paste_invite_dialog.dart';
@@ -485,6 +487,8 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
                           account: account,
                           householdId: current?.id,
                         ),
+                      if (ref.watch(vaultSyncProvider) case final vault?)
+                        VaultSection(vault: vault),
                       const ReminderSettingsSection(),
                     ],
                   ),

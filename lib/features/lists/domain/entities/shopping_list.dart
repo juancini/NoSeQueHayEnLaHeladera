@@ -34,7 +34,8 @@ class ShoppingList {
   /// bought once, like gifts.
   final bool restocks;
 
-  /// Private lists never leave this phone.
+  /// Nobody else sees a private list. Its owner can save it in their account,
+  /// encrypted.
   bool get isPrivate => householdId == null;
 
   factory ShoppingList.fromMap(Map<String, Object?> row) => ShoppingList(

@@ -10,6 +10,8 @@ import 'package:no_se_que_hay_en_la_heladera/features/reminders/data/reminder_no
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/providers/reminder_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/vault/data/vault_sync.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/vault/presentation/providers/vault_providers.dart';
 
 import 'fake_sync_service.dart';
 
@@ -46,7 +48,7 @@ void main() {
       (tester) async {
     expect(
       await _syncCallsWith(tester, const Household(id: 'home', name: 'Casa')),
-      unorderedEquals(['start', 'server']),
+      unorderedEquals(['start', 'server', 'private lists']),
     );
   });
 
@@ -62,7 +64,9 @@ void main() {
   });
 
   testWidgets('without a household there is nothing to sync', (tester) async {
-    expect(await _syncCallsWith(tester, null), isEmpty);
+    // Whoever is signed in can have private lists saved without one.
+    expect(await _syncCallsWith(tester, null), ['private lists']);
+    expect(await _syncCallsWith(tester, null, server: false), isEmpty);
   });
 }
 
@@ -83,6 +87,8 @@ Future<List<String>> _syncCallsWith(
         syncServiceProvider.overrideWithValue(sync),
         if (server)
           serverSyncProvider.overrideWithValue(_FakeServerSync(sync.calls)),
+        if (server)
+          vaultSyncProvider.overrideWithValue(_FakeVaultSync(sync.calls)),
         reminderNotificationSchedulerProvider
             .overrideWithValue(_FakeReminderScheduler()),
       ],
@@ -100,6 +106,18 @@ class _FakeServerSync implements ServerSync {
 
   @override
   Future<void> refresh() async => _calls.add('server');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeVaultSync implements VaultSync {
+  _FakeVaultSync(this._calls);
+
+  final List<String> _calls;
+
+  @override
+  Future<void> sync() async => _calls.add('private lists');
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

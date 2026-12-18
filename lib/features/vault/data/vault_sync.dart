@@ -124,6 +124,10 @@ class VaultSync with WidgetsBindingObserver {
   VaultState get state => _state;
   Stream<VaultState> get states => _states.stream;
 
+  /// Whether what changes in the private lists goes to the account.
+  bool get isOn =>
+      _state.phase != VaultPhase.off && _state.phase != VaultPhase.locked;
+
   /// How many private lists there are on this phone, to say what will be saved.
   Future<int> countLists() => _store.countLists();
 

@@ -56,7 +56,7 @@ class NotebookTabs extends StatelessWidget {
                               : Icons.card_giftcard,
                       label: list.name,
                       semanticsHint:
-                          list.isPrivate ? 'Solo en este teléfono' : null,
+                          list.isPrivate ? 'Solo la ves vos' : null,
                       color: list.color.paper,
                       open: list.id == openId,
                       onTap: (tab) => list.id == openId

@@ -144,7 +144,7 @@ class _NewListDialogState extends State<_NewListDialog> {
               _Choice(
                 icon: Icons.lock,
                 title: 'Solo yo',
-                description: 'No sale de este teléfono',
+                description: 'No la ve nadie más',
                 selected: !_shared,
                 onTap: () => setState(() => _shared = false),
               ),

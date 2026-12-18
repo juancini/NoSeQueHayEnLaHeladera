@@ -13,6 +13,7 @@ import '../../../lists/presentation/providers/list_providers.dart';
 import '../../../lists/presentation/widgets/list_color_picker.dart';
 import '../../../lists/presentation/widgets/list_dialogs.dart';
 import '../../../lists/presentation/widgets/notebook_tabs.dart';
+import '../../../vault/presentation/providers/vault_providers.dart';
 import '../../domain/entities/product.dart';
 import '../providers/grocery_providers.dart';
 import '../widgets/add_product_sheet.dart';
@@ -182,7 +183,10 @@ class _GroceryPageState extends ConsumerState<GroceryPage> {
           context,
           title: '¿Eliminar ${list.name}?',
           explanation: list.isPrivate
-              ? 'Se borra con todo lo que tiene. No hay otra copia.'
+              ? ref.read(vaultSyncProvider)?.isOn ?? false
+                  ? 'Se borra con todo lo que tiene, también de tu cuenta y de '
+                      'tus otros teléfonos.'
+                  : 'Se borra con todo lo que tiene. No hay otra copia.'
               : 'Se borra con todo lo que tiene, para todas las personas del '
                   'hogar.',
           action: 'Eliminar',
@@ -251,7 +255,7 @@ class _GroceryPageState extends ConsumerState<GroceryPage> {
                   child: CafeSign(
                     title: _title,
                     tag: open != null && open.isPrivate
-                        ? 'Solo en este teléfono'
+                        ? 'Solo la ves vos'
                         : household?.name,
                   ),
                 ),

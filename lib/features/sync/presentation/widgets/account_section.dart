@@ -52,7 +52,7 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
     final isFresh = await widget.account.refresh();
     if (!mounted) return;
     setState(() => _busy = false);
-    final AccountState(:isSignedIn, :homes) = widget.account.state;
+    final AccountState(:isSignedIn, :homes, :hasVault) = widget.account.state;
     // The box already says why.
     if (!isSignedIn) return;
     if (!isFresh || homes == null) {
@@ -65,14 +65,22 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
         title: const Text('Eliminar mi cuenta'),
         scrollable: true,
         content: Text(
-          homes.isEmpty
-              ? 'Se borra tu email del servidor. No hay hogares a tu nombre, '
-                  'así que no cambia nada más.\n\nNo se puede deshacer.'
-              : 'Se borran del servidor tu email y estos hogares: '
-                  '${homes.map((home) => home.name).join(', ')}.\n\n'
-                  'Dejan de sincronizarse automágicamente, para todos. Nadie '
+          [
+            if (homes.isEmpty)
+              'Se borra tu email del servidor. No hay hogares a tu nombre, así '
+                  'que no cambia nada más.'
+            else ...[
+              'Se borran del servidor tu email y estos hogares: '
+                  '${homes.map((home) => home.name).join(', ')}.',
+              'Dejan de sincronizarse automágicamente, para todos. Nadie '
                   'pierde sus listas: quedan en cada teléfono, y por wifi se '
-                  'siguen sincronizando.\n\nNo se puede deshacer.',
+                  'siguen sincronizando.',
+            ],
+            if (hasVault ?? false)
+              'También se borran las listas privadas que guardaste. Siguen '
+                  'solo en los teléfonos donde ya están.',
+            'No se puede deshacer.',
+          ].join('\n\n'),
         ),
         actions: [
           TextButton(
