@@ -1002,10 +1002,18 @@ So that a new phone also gets the private lists back. Only if their owner asks f
 - **The recovery code is the key**, 128 random bits written as 28 letters and numbers, the
   last ones to notice typos. It is the only way to open the box on another phone. We can't
   recover it: without it, one can only start over with what is on the phone.
-- **How it is locked:** HMAC-SHA256, the same as for sync over Wi-Fi, as a stream to hide
-  it and then to sign it, each with its own key (CTR and encrypt-then-MAC). The first byte
-  is the version, in case another way is better later. A drawing goes under a name made
-  with the key, or the server would notice that a home has the same one.
+- **How it is locked:** XChaCha20-Poly1305 from libsodium, which hides and signs in one
+  step, with a new random nonce each time. The app calls the library directly, in
+  `sodium.dart`. The first byte is the version: 2 now, and 1 is what was saved before
+  libsodium, with HMAC-SHA256, which is only read and can be deleted once none is left.
+  A drawing goes under a name made with the key, or the server would notice that a home has
+  the same one.
+- **The key on the phone** is locked with a key of the Android Keystore, which never leaves
+  the phone and no backup copies. If Android copies the app to a new phone, it can't open
+  it, and asks for the recovery code. On a computer it is saved as it is.
+- **libsodium comes with the Android app** (version 1.0.18, from Maven Central, in
+  `android/app/build.gradle.kts`). A computer needs it installed to run the tests. iOS, on
+  hold, would need it added to its project.
 - **The phones do the merging**, since the server can't. Each time, a phone brings the box,
   merges it with the same rules as in a home, and sends all of it back. The server only
   refuses to write over a version that the phone hasn't seen, and then it starts again.

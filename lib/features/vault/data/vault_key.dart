@@ -4,6 +4,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import 'sodium.dart';
+
 /// It isn't a recovery code, or it has a typo.
 class InvalidRecoveryCode implements Exception {
   const InvalidRecoveryCode();
@@ -19,16 +21,13 @@ class WrongVaultKey implements Exception {
 /// It is 128 random bits, and the recovery code is those same bits written for a
 /// person. Nobody else has them: the server only gets what comes out of [seal].
 ///
-/// Everything is made with HMAC-SHA256, from the `crypto` package, in the usual
-/// way: it is used as a stream of random-looking bytes to hide the text, and with
-/// another key to sign the result (counter mode, then encrypt-then-MAC).
+/// What locks is XChaCha20-Poly1305 from libsodium, which hides and signs in one
+/// step. The `crypto` package only makes, from those bits, a key for each use.
 class VaultKey {
   VaultKey._(this._secret);
 
-  factory VaultKey.random() {
-    final random = Random.secure();
-    return VaultKey._(_bytes(_secretLength, (_) => random.nextInt(256)));
-  }
+  factory VaultKey.random() =>
+      VaultKey._(Sodium.instance.randomBytes(_secretLength));
 
   /// Reads a recovery code, however it was typed.
   factory VaultKey.fromCode(String code) {
@@ -62,9 +61,8 @@ class VaultKey {
   static const _codeLength = 28;
   static const _alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
-  static const _version = 1;
-  static const _nonceLength = 16;
-  static const _tagLength = 32;
+  /// The first byte of what is locked says how it was done.
+  static const _version = 2;
 
   /// Everything takes a multiple of this, so that its size says little.
   static const _padding = 4096;
@@ -72,16 +70,12 @@ class VaultKey {
   final Uint8List _secret;
 
   /// Each use has its own key.
-  late final _hiding = _derived('hide');
-  late final _signing = _derived('sign');
-  late final _naming = _derived('name');
+  late final _locking = Uint8List.fromList(_derived(2, 'lock'));
+  late final _naming = Hmac(sha256, _derived(1, 'name'));
 
-  Hmac _derived(String use) => Hmac(
-        sha256,
-        Hmac(sha256, _secret)
-            .convert(utf8.encode('heladera vault 1 $use'))
-            .bytes,
-      );
+  List<int> _derived(int version, String use) => Hmac(sha256, _secret)
+      .convert(utf8.encode('heladera vault $version $use'))
+      .bytes;
 
   /// The recovery code, like `7K2M-9QXA-…`.
   String get code {
@@ -115,68 +109,91 @@ class VaultKey {
     required String use,
     @visibleForTesting Uint8List? nonce,
   }) {
-    final random = Random.secure();
     final length = 4 + content.length;
     final padded = Uint8List((length + _padding - 1) ~/ _padding * _padding)
       ..buffer.asByteData().setUint32(0, content.length)
       ..setAll(4, content);
-    nonce ??= _bytes(_nonceLength, (_) => random.nextInt(256));
-    _hide(padded, nonce);
-    final signed = Uint8List(1 + _nonceLength + padded.length)
+    nonce ??= Sodium.instance.randomBytes(Sodium.nonceLength);
+    final hidden = Sodium.instance.encrypt(
+      padded,
+      about: _about(_version, use),
+      nonce: nonce,
+      key: _locking,
+    );
+    return Uint8List(1 + nonce.length + hidden.length)
       ..[0] = _version
       ..setAll(1, nonce)
-      ..setAll(1 + _nonceLength, padded);
-    return Uint8List(signed.length + _tagLength)
-      ..setAll(0, signed)
-      ..setAll(signed.length, _sign(signed, use));
+      ..setAll(1 + nonce.length, hidden);
   }
 
   /// Throws [WrongVaultKey] unless it is exactly what [seal] made with this key,
   /// and [FormatException] if a newer version of the app made it.
   Uint8List open(Uint8List sealed, {required String use}) {
-    final end = sealed.length - _tagLength;
-    if (end < 1 + _nonceLength) throw const WrongVaultKey();
-    if (sealed[0] != _version) {
-      throw const FormatException('Made by a newer version');
-    }
-    final signed = Uint8List.sublistView(sealed, 0, end);
-    final tag = _sign(signed, use);
-    // Always looks at all of it, so the time it takes says nothing.
-    var difference = 0;
-    for (var i = 0; i < _tagLength; i++) {
-      difference |= tag[i] ^ sealed[end + i];
-    }
-    if (difference != 0) throw const WrongVaultKey();
-    final nonce = Uint8List.sublistView(sealed, 1, 1 + _nonceLength);
-    final padded = Uint8List.fromList(
-      Uint8List.sublistView(sealed, 1 + _nonceLength, end),
-    );
-    _hide(padded, nonce);
+    if (sealed.isEmpty) throw const WrongVaultKey();
+    final padded = switch (sealed[0]) {
+      _version => _openSealed(sealed, use),
+      1 => _openFirstKind(sealed, use),
+      > _version => throw const FormatException('Made by a newer version'),
+      _ => null,
+    };
+    if (padded == null || padded.length < 4) throw const WrongVaultKey();
     final length = padded.buffer.asByteData().getUint32(0);
+    if (length > padded.length - 4) throw const WrongVaultKey();
     return Uint8List.sublistView(padded, 4, 4 + length);
   }
 
-  /// Hides [data], or shows it if it was hidden.
-  void _hide(Uint8List data, Uint8List nonce) {
-    final block = Uint8List(_nonceLength + 4)..setAll(0, nonce);
-    final counter = ByteData.sublistView(block, _nonceLength);
+  Uint8List? _openSealed(Uint8List sealed, String use) {
+    const start = 1 + Sodium.nonceLength;
+    if (sealed.length < start) return null;
+    return Sodium.instance.decrypt(
+      Uint8List.sublistView(sealed, start),
+      about: _about(_version, use),
+      nonce: Uint8List.sublistView(sealed, 1, start),
+      key: _locking,
+    );
+  }
+
+  static Uint8List _about(int version, String use) =>
+      Uint8List.fromList([version, ...utf8.encode(use)]);
+
+  // What was saved before libsodium. It is only read: the next time that it is
+  // saved, it is locked the new way. Delete all of this once nothing of the first
+  // kind is left.
+
+  Uint8List? _openFirstKind(Uint8List sealed, String use) {
+    const nonceLength = 16;
+    const tagLength = 32;
+    final end = sealed.length - tagLength;
+    if (end < 1 + nonceLength) return null;
+    final name = utf8.encode(use);
+    final tag = Hmac(sha256, _derived(1, 'sign')).convert([
+      ...(ByteData(4)..setUint32(0, name.length)).buffer.asUint8List(),
+      ...name,
+      ...Uint8List.sublistView(sealed, 0, end),
+    ]).bytes;
+    // Always looks at all of it, so the time it takes says nothing.
+    var difference = 0;
+    for (var i = 0; i < tagLength; i++) {
+      difference |= tag[i] ^ sealed[end + i];
+    }
+    if (difference != 0) return null;
+
+    final hiding = Hmac(sha256, _derived(1, 'hide'));
+    final data = Uint8List.fromList(
+      Uint8List.sublistView(sealed, 1 + nonceLength, end),
+    );
+    final block = Uint8List(nonceLength + 4)
+      ..setAll(0, Uint8List.sublistView(sealed, 1, 1 + nonceLength));
+    final counter = ByteData.sublistView(block, nonceLength);
     for (var start = 0, i = 0; start < data.length; start += 32, i++) {
       counter.setUint32(0, i);
-      final stream = _hiding.convert(block).bytes;
-      final end = min(32, data.length - start);
-      for (var j = 0; j < end; j++) {
+      final stream = hiding.convert(block).bytes;
+      final length = min(32, data.length - start);
+      for (var j = 0; j < length; j++) {
         data[start + j] ^= stream[j];
       }
     }
-  }
-
-  List<int> _sign(Uint8List signed, String use) {
-    final name = utf8.encode(use);
-    final message = Uint8List(4 + name.length + signed.length)
-      ..buffer.asByteData().setUint32(0, name.length)
-      ..setAll(4, name)
-      ..setAll(4 + name.length, signed);
-    return _signing.convert(message).bytes;
+    return data;
   }
 
   static Uint8List _bytes(int length, int Function(int index) byte) =>

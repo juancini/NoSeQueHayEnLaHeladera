@@ -14,6 +14,10 @@ flutter run
 flutter test
 ```
 
+Para las pruebas, la computadora necesita tener libsodium, que cifra las listas privadas:
+`sudo apt install libsodium23` en Debian o Ubuntu, o `brew install libsodium`. La app de
+Android ya la trae.
+
 ### Build
 Para generar una build para Android se utiliza:
 ```sh

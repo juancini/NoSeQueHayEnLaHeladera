@@ -15,6 +15,7 @@ import 'package:no_se_que_hay_en_la_heladera/features/lists/data/sqlite_list_rep
 import 'package:no_se_que_hay_en_la_heladera/features/lists/domain/entities/shopping_list.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/account_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/vault/data/key_guard.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/vault/data/vault_key.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/vault/data/vault_sync.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -22,6 +23,20 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 const _setupCode = 'a-long-setup-code';
 const _ana = 'ana@example.com';
 const _never = Duration(hours: 1);
+
+/// A lock that only the phone it was made on can open.
+class _Guard implements KeyGuard {
+  _Guard(this.phone);
+
+  final String phone;
+
+  @override
+  Future<String> protect(String secret) async => '$phone:$secret';
+
+  @override
+  Future<String?> reveal(String saved) async =>
+      saved.startsWith('$phone:') ? saved.substring(phone.length + 1) : null;
+}
 
 class _Mailbox implements EmailSender {
   late String lastCode;
@@ -63,10 +78,14 @@ class _Phone {
   late final account = AccountSync(database, send: send, server: sync);
   late VaultSync vault = openVault();
 
+  /// Changes when Android copies the app to another phone.
+  late KeyGuard guard = _Guard(directory.path);
+
   VaultSync openVault([Duration afterChange = _never]) => VaultSync(
         database,
         drawings: drawings,
         account: account,
+        guard: guard,
         times: VaultTimes(
           afterChange: afterChange,
           whileOpen: _never,
@@ -316,6 +335,37 @@ void main() {
       },
     );
   }
+
+  test('the key is saved locked, and a copy of the app cannot open it',
+      () async {
+    await ana.vault.turnOn();
+    final code = (await ana.vault.recoveryCode)!;
+    expect(
+      (await ana.savedAboutVault)['vault_key'],
+      '${ana.directory.path}:$code',
+    );
+
+    // The same data, on a phone that didn't lock it.
+    await ana.vault.dispose();
+    ana.guard = _Guard('another phone');
+    ana.vault = ana.openVault();
+    ana.asked.clear();
+    await ana.vault.sync();
+    expect(ana.vault.state.phase, VaultPhase.off);
+    expect(await ana.vault.recoveryCode, isNull);
+    expect(ana.asked, isEmpty);
+    expect(await ana.private, hasLength(1));
+    // The account still says that there is something to bring.
+    await ana.account.refresh();
+    expect(ana.account.state.hasVault, isTrue);
+
+    await ana.vault.unlock(code);
+    expect(ana.vault.state.phase, VaultPhase.saved);
+    expect(
+      (await ana.savedAboutVault)['vault_key'],
+      'another phone:$code',
+    );
+  });
 
   test('what is deleted does not come back', () async {
     await ana.addList('Farmacia');

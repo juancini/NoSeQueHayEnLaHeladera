@@ -10,6 +10,7 @@ import 'package:heladera_sync/heladera_sync.dart';
 import '../../../core/database/app_database.dart';
 import '../../groceries/data/drawing_image_storage.dart';
 import '../../sync/data/account_sync.dart';
+import 'key_guard.dart';
 import 'vault_key.dart';
 import 'vault_store.dart';
 
@@ -74,7 +75,9 @@ class VaultSync with WidgetsBindingObserver {
     required DrawingImageStorage drawings,
     required AccountSync account,
     VaultTimes times = const VaultTimes(),
+    KeyGuard guard = const DeviceKeyGuard(),
   })  : _account = account,
+        _guard = guard,
         _drawings = drawings,
         _store = VaultStore(_database, drawings),
         _times = times {
@@ -102,6 +105,7 @@ class VaultSync with WidgetsBindingObserver {
   final AppDatabase _database;
   final DrawingImageStorage _drawings;
   final AccountSync _account;
+  final KeyGuard _guard;
   final VaultStore _store;
   final VaultTimes _times;
   final _states = StreamController<VaultState>.broadcast();
@@ -131,9 +135,11 @@ class VaultSync with WidgetsBindingObserver {
   /// How many private lists there are on this phone, to say what will be saved.
   Future<int> countLists() => _store.countLists();
 
-  /// Null when they aren't being saved.
-  Future<String?> get recoveryCode =>
-      _database.readLocalState(VaultStore.keyName);
+  /// Null when they aren't being saved, or this phone can no longer open its own.
+  Future<String?> get recoveryCode async {
+    final saved = await _database.readLocalState(VaultStore.keyName);
+    return saved == null ? null : _guard.reveal(saved);
+  }
 
   /// The email of someone else who was saving the private lists of this phone in
   /// their account, and may not want them in this one. Null if nobody was.
@@ -154,6 +160,8 @@ class VaultSync with WidgetsBindingObserver {
           throw const VaultExists();
         }
         final content = await _store.read();
+        // If the phone can't keep it, better to find out before sending anything.
+        await _guard.protect(key.code);
         final version = await _write(account, key, vault.version, content);
         if (version == null) throw const ServerRefusal(409, 'vault_changed');
         await _remember(email, key, version, content);
@@ -181,7 +189,10 @@ class VaultSync with WidgetsBindingObserver {
       final data = vault.data;
       if (data == null) throw const ServerRefusal(404, 'vault_empty');
       key.open(data, use: _listsUse);
-      await _saveState({VaultStore.keyName: key.code, _emailName: email});
+      await _saveState({
+        VaultStore.keyName: await _guard.protect(key.code),
+        _emailName: email,
+      });
       await _trySync();
     });
   }
@@ -285,7 +296,7 @@ class VaultSync with WidgetsBindingObserver {
 
   Future<void> _syncOnce() async {
     final signedIn = await _account.signedIn();
-    final code = await _database.readLocalState(VaultStore.keyName);
+    final code = await recoveryCode;
     if (signedIn == null ||
         code == null ||
         await _database.readLocalState(_emailName) != signedIn.email) {
@@ -429,9 +440,9 @@ class VaultSync with WidgetsBindingObserver {
     VaultKey key,
     String version,
     VaultContent content,
-  ) =>
+  ) async =>
       _saveState({
-        VaultStore.keyName: key.code,
+        VaultStore.keyName: await _guard.protect(key.code),
         _emailName: email,
         _versionName: version,
         _contentName: _fingerprint(content.toJson()),

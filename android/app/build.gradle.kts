@@ -20,7 +20,8 @@ android {
         applicationId = "com.heladerapp"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // The Keystore that the recovery code is locked with starts in Android 6.
+        minSdk = maxOf(flutter.minSdkVersion, 23)
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
@@ -51,4 +52,7 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:1.2.2")
+    // libsodium, which locks the private lists. Only the library is used, from Dart:
+    // see lib/features/vault/data/sodium.dart.
+    implementation("com.goterl:lazysodium-android:5.0.2@aar")
 }
