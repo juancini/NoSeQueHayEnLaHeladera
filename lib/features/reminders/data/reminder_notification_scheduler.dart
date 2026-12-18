@@ -83,16 +83,6 @@ class ReminderNotificationScheduler {
       final granted = await android?.requestNotificationsPermission();
       return granted ?? await android?.areNotificationsEnabled() ?? false;
     }
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      final ios = _plugin.resolvePlatformSpecificImplementation<
-          IOSFlutterLocalNotificationsPlugin>();
-      return await ios?.requestPermissions(
-            alert: true,
-            sound: true,
-            badge: false,
-          ) ??
-          false;
-    }
     return true;
   }
 
@@ -115,11 +105,6 @@ class ReminderNotificationScheduler {
     final initialized = await _plugin.initialize(
       const InitializationSettings(
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-        iOS: DarwinInitializationSettings(
-          requestAlertPermission: false,
-          requestSoundPermission: false,
-          requestBadgePermission: false,
-        ),
       ),
     );
     if (initialized != true) {
@@ -185,7 +170,6 @@ class ReminderNotificationScheduler {
             importance: Importance.defaultImportance,
             priority: Priority.defaultPriority,
           ),
-          iOS: DarwinNotificationDetails(),
         ),
         uiLocalNotificationDateInterpretation:
             UILocalNotificationDateInterpretation.absoluteTime,
@@ -202,14 +186,6 @@ class ReminderNotificationScheduler {
               AndroidFlutterLocalNotificationsPlugin>()
           ?.areNotificationsEnabled();
       return enabled ?? false;
-    }
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      final permissions = await _plugin
-          .resolvePlatformSpecificImplementation<
-              IOSFlutterLocalNotificationsPlugin>()
-          ?.checkPermissions();
-      return permissions?.isEnabled == true ||
-          permissions?.isProvisionalEnabled == true;
     }
     return true;
   }

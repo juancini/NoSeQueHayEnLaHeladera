@@ -2,7 +2,6 @@ analyzer:
   exclude:
     - build/**
     - android/**
-    - ios/**
     # It has its own packages and options.
     - server/**
 include: package:flutter_lints/flutter.yaml

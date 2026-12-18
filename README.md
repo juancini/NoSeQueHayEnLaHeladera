@@ -1,14 +1,13 @@
 # No Se Que Hay en la heladerApp
 
-App Flutter offline-first para recordar qué productos hacen falta en casa.
+App de Android hecha con Flutter, offline-first, para recordar qué productos hacen falta en casa.
 
 ## Desarrollo
 
 Necesitás Flutter 3.19 o superior y Dart 3.3 o superior. Desde esta carpeta,
-generá los proyectos nativos si todavía no existen y luego ejecutá:
+ejecutá:
 
 ```sh
-flutter create --platforms=android,ios .
 flutter pub get
 flutter run
 flutter test
@@ -22,8 +21,7 @@ flutter build apk --debug
 
 La sincronización local usa mDNS/Bonjour para encontrar teléfonos del mismo hogar
 sin ingresar IPs. Android requiere `INTERNET`, `CHANGE_WIFI_MULTICAST_STATE` y
-tráfico HTTP local sin cifrar (`android:usesCleartextTraffic="true"`). iOS declara
-el acceso a red local y el servicio Bonjour `_groceries._tcp`. Antes de enviar
+tráfico HTTP local sin cifrar (`android:usesCleartextTraffic="true"`). Antes de enviar
 filas, los teléfonos verifican el par con un intercambio HMAC firmado. El
 contenido no está cifrado, tal como especifica el diseño.
 
