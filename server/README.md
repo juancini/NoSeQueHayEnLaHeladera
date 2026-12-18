@@ -66,6 +66,10 @@ Se lee de variables de entorno:
   `HELADERA_EMAIL_KEY` y `HELADERA_EMAIL_FROM`, como `heladerApp <hola@tudominio.com>`.
   Sin ella, nadie puede entrar con su cuenta ni conectar un hogar desde la app. Lo demás
   anda igual.
+- `HELADERA_STORE`: quién cobra. Con `pretend` es una tienda de mentira, solo para probar:
+  cualquiera puede tener un plan sin pagar. Con `google` es Google Play, y hace falta
+  `HELADERA_GOOGLE_KEY`, la clave en JSON de una cuenta de servicio que pueda ver las
+  compras. Sin ella no se vende nada, y lo demás anda igual.
 - `HELADERA_ADDRESS_HEADER`: solo detrás de un intermediario, el encabezado donde escribe
   la dirección de quien pide.
 
@@ -102,6 +106,9 @@ recuperar una copia del disco. Para ponerlo en internet, mirá [DEPLOY.md](DEPLO
 - `GET`, `PUT` y `DELETE /account/vault`: las listas privadas de la cuenta, cifradas por el
   teléfono. El servidor no puede leerlas: solo se niega a pisar una versión que ese
   teléfono no vio. Los dibujos van aparte, en `/account/vault/drawings/…`.
+- `POST /account/purchase`: le da a la cuenta lo que se compró en la tienda. El servidor le
+  pregunta a la tienda qué es, y recién cuando lo guardó lo acepta. Si algo falla, la
+  tienda devuelve la plata.
 - `POST /account/sign-out`: cierra la sesión de ese teléfono.
 - `DELETE /account`: borra la cuenta y sus hogares. Los teléfonos no pierden nada.
 - `POST /invites`: un código para sumar un teléfono, que sirve una vez y por un día.

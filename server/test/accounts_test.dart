@@ -172,6 +172,7 @@ void main() {
       'email': _ana,
       'has_vault': false,
       'plan': null,
+      'store_tag': null,
       'homes': <Object?>[],
     });
 

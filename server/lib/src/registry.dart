@@ -7,6 +7,7 @@ import 'accounts.dart';
 import 'central_database.dart';
 import 'plans.dart';
 import 'refusal.dart';
+import 'store.dart';
 import 'vaults.dart';
 
 /// Whose a home is, and what its owner needs to bring it back on a new phone.
@@ -38,8 +39,12 @@ class ConnectedPhone {
 /// Keys and codes are only kept as fingerprints, so a copy of this database
 /// opens nothing.
 class Registry {
-  Registry(this._database, {DateTime Function() now = DateTime.now})
-      : _now = now;
+  Registry(
+    this._database, {
+    DateTime Function() now = DateTime.now,
+    Store? store,
+  })  : _now = now,
+        _store = store;
 
   static const maxPhones = 20;
   static const inviteLife = Duration(days: 1);
@@ -48,19 +53,25 @@ class Registry {
 
   final Database _database;
   final DateTime Function() _now;
+  final Store? _store;
 
   static Future<Registry> open(
     DatabaseFactory factory,
     String path, {
     DateTime Function() now = DateTime.now,
+    Store? store,
   }) async =>
-      Registry(await openCentralDatabase(factory, path), now: now);
+      Registry(
+        await openCentralDatabase(factory, path),
+        now: now,
+        store: store,
+      );
 
   /// The people who own the homes.
   late final accounts = Accounts(_database, now: _now);
 
   /// What they have paid.
-  late final plans = Plans(_database, now: _now);
+  late final plans = Plans(_database, now: _now, store: _store);
 
   /// Their private lists, encrypted.
   late final vaults = Vaults(_database, plans, now: _now);

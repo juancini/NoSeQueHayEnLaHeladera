@@ -9,19 +9,21 @@ Future<Database> openCentralDatabase(DatabaseFactory factory, String path) =>
     factory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 5,
+        version: 6,
         onCreate: (db, version) async {
           await _createHomes(db);
           await _addAccounts(db);
           await _addVaults(db);
           await _addSessionPhones(db);
           await _addPlans(db);
+          await _addPurchases(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) await _addAccounts(db);
           if (oldVersion < 3) await _addVaults(db);
           if (oldVersion < 4) await _addSessionPhones(db);
           if (oldVersion < 5) await _addPlans(db);
+          if (oldVersion < 6) await _addPurchases(db);
         },
       ),
     );
@@ -133,4 +135,15 @@ Future<void> _addPlans(Database db) async {
     "UPDATE account SET plan = 'gift' "
     'WHERE id IN (SELECT owner_id FROM home)',
   );
+}
+
+/// What was bought in a store, to ask it again. Nothing about how it was paid.
+Future<void> _addPurchases(Database db) async {
+  for (final column in [
+    'purchase_token TEXT',
+    'plan_renews INTEGER',
+    'plan_checked_at INTEGER',
+  ]) {
+    await db.execute('ALTER TABLE account ADD COLUMN $column');
+  }
 }

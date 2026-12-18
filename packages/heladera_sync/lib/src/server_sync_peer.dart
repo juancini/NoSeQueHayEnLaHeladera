@@ -278,6 +278,7 @@ class ServerAccount {
         List<ServerHome> homes,
         bool hasVault,
         ServerPlan? plan,
+        String? storeTag,
       })> read({String? phoneKey}) async {
     final answer = await _askJson(_send, 'GET', '/account', {
       _header: _key,
@@ -291,7 +292,8 @@ class ServerAccount {
             (id: id, name: home['name'] as String? ?? ''),
       ],
       hasVault: answer['has_vault'] == true,
-      plan: ServerPlan._read(answer['plan']),
+      plan: ServerPlan._read(answer['plan'] as Map<String, Object?>?),
+      storeTag: answer['store_tag'] as String?,
     );
   }
 
@@ -389,6 +391,11 @@ class ServerAccount {
         {'home_id': homeId, 'member_id': memberId},
       );
 
+  /// Gives the account what was bought in the store with [token]. It can be said
+  /// again when the answer gets lost.
+  Future<void> buy(String token) =>
+      _ask('POST', '/account/purchase', {'token': token});
+
   Future<void> signOut() => _ask('POST', '/account/sign-out');
 
   /// The account, and its homes on the server.
@@ -414,9 +421,10 @@ class ServerPlan {
     required this.state,
     this.until,
     this.graceUntil,
+    this.renews,
   });
 
-  static ServerPlan? _read(Object? data) => switch (data) {
+  static ServerPlan? _read(Map<String, Object?>? data) => switch (data) {
         {
           'kind': final String kind,
           'state': final String state,
@@ -429,6 +437,7 @@ class ServerPlan {
                 ServerPlanState.active,
             until: _date(until),
             graceUntil: _date(graceUntil),
+            renews: data['renews'] as bool?,
           ),
         _ => null,
       };
@@ -445,6 +454,9 @@ class ServerPlan {
 
   /// Until when there is time to renew it before anything stops.
   final DateTime? graceUntil;
+
+  /// Whether the store will charge it again. Null when nobody pays for it.
+  final bool? renews;
 
   /// Whether what is paid can be used.
   bool get isGood => state != ServerPlanState.ended;

@@ -38,7 +38,8 @@ proyecto, no desde `server/`.
      HELADERA_EMAIL_FROM='heladerApp <hola@tudominio.com>' --config server/fly.toml
    ```
 
-   Nunca uses `console` en internet: muestra los códigos en el registro.
+   Nunca uses `console` en internet: muestra los códigos en el registro. Tampoco
+   `HELADERA_STORE=pretend`, que regala los planes.
 
 6. Subilo. La única máquina es a propósito, porque el disco es de una sola:
 
@@ -66,6 +67,21 @@ hogar con el código del paso 4, y los demás entran con una invitación suya.
   ```sh
   fly ssh console --config server/fly.toml -C "dart run bin/server.dart plan ana@example.com gift"
   ```
+
+- **Cobrar con Google Play**, cuando tengas la cuenta de desarrollador:
+
+  1. En Play Console, creá la aplicación con el id `com.heladerapp` y una suscripción con el
+     id `plan`. Adentro van dos planes básicos que se renuevan solos, `month` y `year`, y
+     en cada uno una oferta con la primera semana gratis.
+  2. En Google Cloud, activá *Google Play Android Developer API* y creá una cuenta de
+     servicio con una clave en JSON. En Play Console, invitala como usuaria con permiso
+     para ver los datos financieros y administrar los pedidos y las suscripciones.
+  3. Guardá la clave como secreto. No va en ningún archivo del proyecto:
+
+     ```sh
+     fly secrets set HELADERA_STORE=google HELADERA_GOOGLE_KEY="$(cat clave.json)" \
+       --config server/fly.toml
+     ```
 
 - **Ver qué pasa:** `fly logs --config server/fly.toml`. No dice nombres, productos ni
   claves.

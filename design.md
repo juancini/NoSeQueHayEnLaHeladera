@@ -947,7 +947,7 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
     it is, their name, and their wifi secret.
   - **Accounts:** their email and when they were created, and a fingerprint of the key of
     each phone where they are signed in, with which phone of which home it is. What they
-    have paid, and until when.
+    have paid, until when, and the token of what they bought.
   - **Sign-in codes:** the fingerprint of the last one for each email, when it was sent,
     how many times it was tried, and how many were sent that day.
   - **Phones:** which home and member each one is, the fingerprint of its key, and when
@@ -1052,7 +1052,9 @@ So that a new phone also gets the private lists back. Only if their owner asks f
 | 6e | Removing a phone | Done |
 | 6f | Google on Android | Needs a Google Cloud project |
 | 7a | The server knows what is paid | Done |
-| 7b | Buying it with Google Play | Needs a Google Play account |
+| 7b | The server checks what is bought in Google Play | Done, not tried with the real one |
+| 7c | Buying it in the app | Next |
+| 7d | The app opens the real Google Play | Needs a Google Play account |
 
 ### Payments
 
@@ -1074,17 +1076,25 @@ The server knows what each account has paid. Buying it in the app comes next.
 - `server.dart plan EMAIL …` shows or changes it by hand, to give it to someone or to try
   what happens when it ends.
 
-Still to do:
+**Buying** goes through a store, which is who charges. The server has Google Play, and a
+pretend one to try it without money.
 
-- **Google Play, without anyone in between.** The server asks Google itself whether a
-  purchase is real, and Google tells the server about renewals, cancellations and
-  refunds. With a single store, a service that joins several has nothing to add. Adding
-  Apple later is one more that can say it, and someone who paid on Android is also covered
-  on an iPhone.
-- **One plan, paid by month or by year.** The year costs 10% less than twelve months. The
-  first week is free.
-- **Before showing a price**, the app says if the home is already covered by someone else.
-- **Deleting the account** has to warn that it doesn't cancel what is paid in the store.
+- **The app says who buys, and the server asks the store.** When it opens the store, the
+  app gives it the account's tag, a hash that doesn't say who it is. The store gives the app
+  a token, the app passes it on, and the server asks the store what it is of, until when,
+  and for which tag. Nothing that the phone says is believed.
+- **It is accepted only once it is saved.** A purchase that nobody accepts is given back by
+  the store after some days, so a failure halfway never keeps someone's money. The same
+  goes for who buys something that they already have as a gift.
+- **The server asks again once a day**, when someone in the home syncs, or every hour once
+  it ended. That is how it finds out about renewals, cancellations and refunds, without the
+  store having to reach it. If the store fails or says that it doesn't know the purchase,
+  nothing is taken away before its time.
+- **There are no card numbers or names here**: only the token, the kind, until when, and
+  whether it renews.
+- **Without anyone in between.** With a single store, a service that joins several has
+  nothing to add. Adding Apple later is one more that can say it, and someone who paid on
+  Android is also covered on an iPhone.
 
 ### In the app
 

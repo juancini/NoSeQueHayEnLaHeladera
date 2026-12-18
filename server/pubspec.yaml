@@ -8,8 +8,11 @@ environment:
 
 dependencies:
   crypto: ^3.0.6
+  googleapis: ^14.0.0
+  googleapis_auth: ">=1.6.0 <3.0.0"
   heladera_sync:
     path: ../packages/heladera_sync
+  http: ^1.2.2
   path: ^1.9.1
   shelf: ^1.4.1
   sqflite_common: ^2.5.0

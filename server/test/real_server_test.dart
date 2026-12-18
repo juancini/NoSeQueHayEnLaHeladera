@@ -27,6 +27,7 @@ class _Server {
     Directory data, {
     String setupCode = _setupCode,
     String? emails,
+    Map<String, String> environment = const {},
   }) async {
     final process = await Process.start(
       _dart,
@@ -36,6 +37,7 @@ class _Server {
         'HELADERA_SETUP_CODE': setupCode,
         'PORT': '0',
         if (emails != null) 'HELADERA_EMAIL': emails,
+        ...environment,
       },
     );
     // Whatever happens in the test, it doesn't stay open.
@@ -229,6 +231,27 @@ void main() {
     ]) {
       expect((await plan(wrong)).$1, 64, reason: '$wrong');
     }
+    expect(await server.stop(), 0, reason: server.output);
+  });
+
+  test('does not start if it is not clear who charges', () async {
+    for (final (store, says) in [
+      ({'HELADERA_STORE': 'google'}, 'HELADERA_GOOGLE_KEY'),
+      (
+        {'HELADERA_STORE': 'google', 'HELADERA_GOOGLE_KEY': '{"type": "x"}'},
+        'no es la clave',
+      ),
+      ({'HELADERA_STORE': 'free'}, 'puede ser pretend'),
+    ]) {
+      await expectLater(
+        _Server.start(data, environment: store),
+        throwsA(contains(says)),
+      );
+    }
+    final server =
+        await _Server.start(data, environment: {'HELADERA_STORE': 'pretend'});
+    expect((await get(server.address.resolve('/health'))).$1, 200);
+    expect(server.output, contains('La tienda es de mentira'));
     expect(await server.stop(), 0, reason: server.output);
   });
 

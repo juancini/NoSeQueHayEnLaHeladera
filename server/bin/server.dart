@@ -111,11 +111,13 @@ Future<void> _serve(Directory data) async {
   }
 
   final emails = _emailsFrom(environment);
+  final store = _storeFrom(environment);
 
   await data.create(recursive: true);
   final registry = await Registry.open(
     databaseFactoryFfi,
     path.join(data.path, 'central.sqlite'),
+    store: store,
   );
   final homes = HomeStore(_homesIn(data), databaseFactoryFfi);
   final closeIdle = Timer.periodic(
@@ -179,6 +181,33 @@ EmailSender? _emailsFrom(Map<String, String> environment) {
       stderr.writeln(
         'HELADERA_EMAIL puede ser console, o resend con HELADERA_EMAIL_KEY y '
         'HELADERA_EMAIL_FROM.',
+      );
+      exit(64);
+  }
+}
+
+/// Null when nothing says who charges, and then nothing can be bought.
+Store? _storeFrom(Map<String, String> environment) {
+  final key = environment['HELADERA_GOOGLE_KEY'];
+  switch (environment['HELADERA_STORE']) {
+    case null:
+      return null;
+    case 'pretend':
+      stdout.writeln(
+        'La tienda es de mentira. Es solo para probar: cualquiera puede tener un '
+        'plan sin pagar.',
+      );
+      return const PretendStore();
+    case 'google' when key != null:
+      try {
+        return GooglePlay.withKey(key);
+      } on Object {
+        stderr.writeln('HELADERA_GOOGLE_KEY no es la clave en JSON de Google.');
+        exit(64);
+      }
+    default:
+      stderr.writeln(
+        'HELADERA_STORE puede ser pretend, o google con HELADERA_GOOGLE_KEY.',
       );
       exit(64);
   }

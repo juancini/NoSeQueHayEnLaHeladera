@@ -252,8 +252,13 @@ class HeladeraServer {
                 'until': plan.until?.millisecondsSinceEpoch,
                 'grace_until':
                     plan.until?.add(Plans.grace).millisecondsSinceEpoch,
+                'renews': plan.renews,
               },
           },
+          // For the app to say whose a purchase is. Without it, nothing is sold.
+          'store_tag': _registry.plans.store == null
+              ? null
+              : Plans.tagOf(account.id),
           'homes': [
             for (final home in await accounts.homesOf(account))
               {
@@ -264,6 +269,15 @@ class HeladeraServer {
               },
           ],
         });
+
+      case ('POST', '/account/purchase'):
+        final account = await _signedIn(request);
+        final token = (await _read(request))['token'];
+        if (token is! String || token.isEmpty) {
+          throw const Refusal(400, 'token');
+        }
+        await _registry.plans.buy(account, token);
+        return _json(200, const {});
 
       case ('POST', '/account/sign-out'):
         await _signedIn(request);
