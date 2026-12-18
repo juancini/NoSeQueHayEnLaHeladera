@@ -12,6 +12,8 @@ import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/member.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/widgets/member_avatar.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/plans/data/plan_purchases.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/plans/presentation/providers/plan_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/account_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/server_sync.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/presentation/providers/sync_providers.dart';
@@ -43,16 +45,27 @@ class _Drawings implements DrawingImageStorage {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _Purchases implements PlanPurchases {
+  int managed = 0;
+
+  @override
+  Future<void> manage(BuildContext context) async => managed++;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   const ana = Member(id: 'a', name: 'Ana', isMe: true);
   const beto = Member(id: 'b', name: 'Beto');
   final end = DateTime(2027, 1, 31, 12);
   final last = DateTime(2027, 2, 7, 12);
 
-  AccountState withPlan(ServerPlan? plan) => AccountState(
+  AccountState withPlan(ServerPlan? plan, {String? storeTag}) => AccountState(
         email: 'ana@example.com',
         homes: const [(id: 'home', name: 'Casa'), (id: 'b', name: 'Playa')],
         plan: plan,
+        storeTag: storeTag,
       );
 
   Future<_Account> open(
@@ -61,6 +74,8 @@ void main() {
     Widget page = const AccountPage(),
     List<Member> members = const [beto, ana],
     Size size = const Size(400, 1000),
+    PlanPurchases? purchases,
+    String householdId = 'home',
   }) async {
     tester.view
       ..physicalSize = size
@@ -80,12 +95,13 @@ void main() {
           ),
           // It has its own tests.
           vaultSyncProvider.overrideWithValue(null),
+          planPurchasesProvider.overrideWithValue(purchases),
           drawingImageStorageProvider.overrideWithValue(_Drawings()),
           membersProvider.overrideWith((ref) => Stream.value(members)),
           currentHouseholdProvider.overrideWith(
             (ref) async => members.isEmpty
                 ? null
-                : const Household(id: 'home', name: 'Casa'),
+                : Household(id: householdId, name: 'Casa'),
           ),
         ],
         child: MaterialApp(home: Scaffold(body: page)),
@@ -115,7 +131,7 @@ void main() {
     for (final text in [
       'Ana',
       'ana@example.com',
-      'Regalo, sin vencimiento',
+      'Gratis, de regalo',
       'Casa, Playa (2 de 5)',
       'Cerrar sesión',
     ]) {
@@ -178,6 +194,104 @@ void main() {
         find.text(needsAttention ? summary : 'ana@example.com'),
         findsOneWidget,
       );
+    }
+  });
+
+  testWidgets('what is paid says if it goes on, and where to change it',
+      (tester) async {
+    final purchases = _Purchases();
+    for (final (kind, renews, summary, note) in [
+      (
+        'trial',
+        true,
+        'Prueba gratis, hasta el 31 de enero de 2027',
+        'Después se empieza a cobrar',
+      ),
+      ('month', true, 'Mensual, se renueva el 31 de enero de 2027', null),
+      (
+        'year',
+        false,
+        'Anual, hasta el 31 de enero de 2027',
+        'La cancelaste',
+      ),
+    ]) {
+      await open(
+        tester,
+        withPlan(
+          ServerPlan(
+            kind: kind,
+            state: ServerPlanState.active,
+            until: end,
+            renews: renews,
+          ),
+          storeTag: 'tag',
+        ),
+        purchases: purchases,
+      );
+      expect(find.text(summary), findsOneWidget);
+      if (note != null) expect(find.textContaining(note), findsOneWidget);
+      expect(find.text('Ver planes'), findsNothing);
+      await tester.tap(find.text('Administrar mi suscripción'));
+      await tester.pumpAndSettle();
+
+      // Deleting the account doesn't stop the charges.
+      await tester.tap(find.text('Eliminar mi cuenta'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('se va a seguir cobrando'),
+        renews ? findsOneWidget : findsNothing,
+      );
+    }
+    expect(purchases.managed, 3);
+
+    // A gift has nothing to manage.
+    await open(
+      tester,
+      withPlan(
+        const ServerPlan(kind: 'gift', state: ServerPlanState.active),
+        storeTag: 'tag',
+      ),
+      purchases: purchases,
+    );
+    expect(find.textContaining('No vence ni se cobra'), findsOneWidget);
+    expect(find.text('Administrar mi suscripción'), findsNothing);
+    expect(find.text('Ver planes'), findsNothing);
+  });
+
+  testWidgets('plans are offered to who may need one', (tester) async {
+    final purchases = _Purchases();
+    final ended = ServerPlan(
+      kind: 'month',
+      state: ServerPlanState.ended,
+      until: end,
+      graceUntil: last,
+    );
+    for (final (state, household, store, offers, note) in [
+      (withPlan(null, storeTag: 'tag'), 'home', purchases, true, 'Con un plan'),
+      (
+        withPlan(null, storeTag: 'tag'),
+        'of someone else',
+        purchases,
+        true,
+        'No te hace falta',
+      ),
+      (withPlan(ended, storeTag: 'tag'), 'home', purchases, true, 'ya no se'),
+      // The server, or this app, sells nothing.
+      (withPlan(null), 'home', purchases, false, 'Todavía no se puede pagar'),
+      (
+        withPlan(null, storeTag: 'tag'),
+        'home',
+        null,
+        false,
+        'Todavía no se puede pagar',
+      ),
+    ]) {
+      await open(tester, state, purchases: store, householdId: household);
+      expect(
+        find.text('Ver planes'),
+        offers ? findsOneWidget : findsNothing,
+      );
+      expect(find.textContaining(note), findsOneWidget, reason: note);
     }
   });
 

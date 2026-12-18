@@ -5,6 +5,8 @@ import '../../../../core/theme/cafe_theme.dart';
 import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
 import '../../../household/domain/entities/household_invite.dart';
+import '../../../plans/presentation/pages/plans_page.dart';
+import '../../../plans/presentation/providers/plan_providers.dart';
 import '../../data/account_sync.dart';
 import '../../data/server_sync.dart';
 import '../providers/sync_providers.dart';
@@ -44,6 +46,14 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
     }
     if (!mounted) return;
     String? code;
+    final purchases = ref.read(planPurchasesProvider);
+    if (!widget.account.state.isCovered &&
+        purchases != null &&
+        widget.account.state.storeTag != null) {
+      final result =
+          await showPlans(context, purchases: purchases, offersCode: true);
+      if (result == null || !mounted) return;
+    }
     if (!widget.account.state.isCovered) {
       code = await showDialog<String>(
         context: context,

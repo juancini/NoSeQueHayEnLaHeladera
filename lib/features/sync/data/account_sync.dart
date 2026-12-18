@@ -14,6 +14,7 @@ class AccountState {
     this.homes,
     this.hasVault,
     this.plan,
+    this.storeTag,
     this.reason,
   });
 
@@ -28,6 +29,9 @@ class AccountState {
 
   /// What is paid. Null without a plan, and also while it isn't known.
   final ServerPlan? plan;
+
+  /// What to tell the store about who buys. Null when the server sells nothing.
+  final String? storeTag;
 
   /// Why it is no longer signed in, in the word the server used.
   final String? reason;
@@ -87,6 +91,7 @@ class AccountSync {
           homes: account.homes,
           hasVault: account.hasVault,
           plan: account.plan,
+          storeTag: account.storeTag,
         ),
       );
       return true;
@@ -156,6 +161,20 @@ class AccountSync {
     } catch (_) {
       // Nobody has that key any more, so it is no use to anyone.
     }
+  }
+
+  /// Gives the account what was bought in the store with [token].
+  Future<void> buy(String token) async {
+    final key = await _session();
+    try {
+      await _account(key).buy(token);
+    } on ServerRefusal catch (refusal) {
+      await _onRefusal(refusal, key);
+      rethrow;
+    }
+    await refresh();
+    // If its home had stopped, it goes on.
+    await _server.sync();
   }
 
   /// Takes the current household to the server, in the name of the account.

@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:heladera_sync/heladera_sync.dart';
 
 import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
 import '../../../account/presentation/widgets/account_info.dart';
+import '../../../plans/presentation/pages/plans_page.dart';
+import '../../../plans/presentation/providers/plan_providers.dart';
 import '../../data/account_sync.dart';
 import '../../data/server_sync.dart';
 import '../providers/sync_providers.dart';
@@ -51,7 +54,7 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
     final isFresh = await widget.account.refresh();
     if (!mounted) return;
     setState(() => _busy = false);
-    final AccountState(:isSignedIn, :homes, :hasVault, :isCovered) =
+    final AccountState(:isSignedIn, :homes, :hasVault, :isCovered, :plan) =
         widget.account.state;
     // The box already says why.
     if (!isSignedIn) return;
@@ -80,6 +83,9 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
               'También se borran las listas privadas que guardaste. Siguen '
                   'solo en los teléfonos donde ya están.',
             if (isCovered) 'Tu plan se pierde con la cuenta.',
+            if (plan?.renews ?? false)
+              'Eliminar la cuenta no cancela la suscripción, y se va a seguir '
+                  'cobrando. Cancelala antes, en Administrar mi suscripción.',
             'No se puede deshacer.',
           ].join('\n\n'),
         ),
@@ -149,8 +155,9 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
                   'falta una cuenta. Si es la tuya, entrá para manejarlo.',
             false => '¿Conectaste vos este hogar? Entrá y ponelo a tu nombre. '
                 'Los demás no necesitan una cuenta.',
-            null => 'Solo necesita una cuenta quien conecta un hogar a internet. Con '
-                'ella también podés recuperarlo en otro teléfono.',
+            null =>
+              'Solo necesita una cuenta quien conecta un hogar a internet. Con '
+                  'ella también podés recuperarlo en otro teléfono.',
           },
         ),
         const SizedBox(height: 12),
@@ -168,10 +175,38 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
   }) {
     final householdId = widget.householdId;
     final isMine = householdId == null ? null : state.owns(householdId);
+    final isCovered = isMine == false && (hasOwner ?? false);
+    final purchases = ref.watch(planPurchasesProvider);
+    final canBuy = purchases != null && state.storeTag != null;
+    final needsPlan =
+        state.homes != null && state.plan?.state != ServerPlanState.active;
     return [
-      AccountInfo(state: state),
+      AccountInfo(state: state, canBuy: canBuy, isCovered: isCovered),
       const SizedBox(height: 12),
-      if (isMine == false && (hasOwner ?? false)) ...[
+      if (canBuy && needsPlan) ...[
+        CafeButton(
+          icon: Icons.star_rounded,
+          label: 'Ver planes',
+          // It isn't for everyone, so it doesn't insist.
+          color: isCovered ? CafeButtonColor.cream : CafeButtonColor.leaf,
+          onPressed: _busy
+              ? null
+              : () => showPlans(
+                    context,
+                    purchases: purchases,
+                    isCovered: isCovered,
+                  ),
+        ),
+        const SizedBox(height: 12),
+      ] else if (canBuy && state.plan?.renews != null) ...[
+        CafeButton(
+          icon: Icons.receipt_long,
+          label: 'Administrar mi suscripción',
+          onPressed: _busy ? null : () => purchases.manage(context),
+        ),
+        const SizedBox(height: 12),
+      ],
+      if (isCovered) ...[
         const Text('Este hogar está a nombre de otra cuenta.'),
         const SizedBox(height: 12),
       ] else if (isMine == false && hasOwner == false) ...[

@@ -47,6 +47,9 @@ Y en otra terminal, desde la carpeta del proyecto, con la IP de la computadora:
 flutter run --dart-define=HELADERA_SERVER=http://192.168.1.20:8080
 ```
 
+Para probar también los planes sin plata, agregá `HELADERA_STORE=pretend` al servidor y
+`--dart-define=HELADERA_STORE=pretend` a la app.
+
 En **Tu hogar** aparece **Sincronización automágica**. El primer teléfono entra con
 un email, que acá puede ser cualquiera porque su código se muestra en la ventana del
 servidor, y conecta el hogar con el código de arriba. Los demás entran con una invitación

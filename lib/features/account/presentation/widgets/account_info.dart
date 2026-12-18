@@ -8,9 +8,18 @@ import '../plan_messages.dart';
 
 /// The email, the plan and the homes of whoever is signed in.
 class AccountInfo extends StatelessWidget {
-  const AccountInfo({required this.state, super.key});
+  const AccountInfo({
+    required this.state,
+    required this.canBuy,
+    required this.isCovered,
+    super.key,
+  });
 
   final AccountState state;
+  final bool canBuy;
+
+  /// Whether someone else pays for the home of this phone.
+  final bool isCovered;
 
   static const _unknown = 'Se va a ver cuando haya conexión';
 
@@ -41,7 +50,11 @@ class AccountInfo extends StatelessWidget {
           label: 'Plan',
           value: planSummary(plan),
           color: planColor,
-          note: planExplanation(plan),
+          note: planExplanation(
+            plan,
+            canBuy: canBuy,
+            isCovered: isCovered,
+          ),
         ),
       _InfoRow(
         icon: Icons.home_outlined,

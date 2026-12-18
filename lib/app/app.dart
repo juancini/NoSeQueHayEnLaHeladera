@@ -10,6 +10,7 @@ import '../features/household/domain/entities/household_invite.dart';
 import '../features/household/presentation/pages/household_page.dart';
 import '../features/groceries/presentation/pages/grocery_page.dart';
 import '../features/groceries/presentation/widgets/kitchen_background.dart';
+import '../features/plans/presentation/providers/plan_providers.dart';
 import '../features/reminders/data/reminder_notification_scheduler.dart';
 import '../features/household/domain/entities/household.dart';
 import '../features/household/presentation/providers/household_providers.dart';
@@ -63,6 +64,10 @@ class _HeladeraAppState extends ConsumerState<HeladeraApp>
       // The private lists of whoever is signed in, with or without a household.
       if (ref.read(vaultSyncProvider) case final vault?) {
         unawaited(vault.sync());
+      }
+      // Something may have been paid without the server finding out.
+      if (ref.read(planPurchasesProvider) case final purchases?) {
+        unawaited(purchases.start());
       }
     });
   }

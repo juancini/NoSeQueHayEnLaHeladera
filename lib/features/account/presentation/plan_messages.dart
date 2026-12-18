@@ -23,7 +23,7 @@ String _day(DateTime date) =>
 String planSummary(ServerPlan? plan) {
   if (plan == null) return 'Sin plan';
   final name = switch (plan.kind) {
-    'gift' => 'Regalo',
+    'gift' => 'Gratis, de regalo',
     'trial' => 'Prueba gratis',
     'month' => 'Mensual',
     'year' => 'Anual',
@@ -31,18 +31,40 @@ String planSummary(ServerPlan? plan) {
     _ => 'Activo',
   };
   final until = plan.until;
-  if (until == null) return '$name, sin vencimiento';
-  return plan.state == ServerPlanState.active
-      ? '$name, hasta el ${_day(until)}'
-      : '$name, venció el ${_day(until)}';
+  if (until == null) return name;
+  if (plan.state != ServerPlanState.active) {
+    return '$name, venció el ${_day(until)}';
+  }
+  final renews = (plan.renews ?? false) && plan.kind != 'trial';
+  return '$name, ${renews ? 'se renueva' : 'hasta'} el ${_day(until)}';
 }
 
-/// What that means, when there is something to know.
-String? planExplanation(ServerPlan? plan) => switch (plan?.state) {
+/// What that means, when there is something to know. [canBuy] is false when this
+/// app has no store, and [isCovered] is for who is in a home that someone else
+/// pays for.
+String? planExplanation(
+  ServerPlan? plan, {
+  required bool canBuy,
+  required bool isCovered,
+}) =>
+    switch (plan?.state) {
+      null when isCovered =>
+        'No te hace falta: el hogar en el que estás lo cubre otra cuenta.',
+      null when canBuy =>
+        'Con un plan podés conectar tus hogares a internet y guardar tus listas '
+            'privadas.',
       null =>
         'Todavía no se puede pagar desde la app. Para conectar un hogar te '
             'va a pedir un código de activación.',
-      ServerPlanState.active => null,
+      ServerPlanState.active => switch (plan!) {
+          ServerPlan(kind: 'gift', until: null) =>
+            'Te lo dieron con un código de activación. No vence ni se cobra.',
+          ServerPlan(kind: 'gift') => 'Te lo dieron sin que tengas que pagar.',
+          ServerPlan(kind: 'trial', renews: true) =>
+            'Después se empieza a cobrar, si no la cancelás antes.',
+          ServerPlan(renews: false) => 'La cancelaste, así que no se renueva.',
+          _ => null,
+        },
       ServerPlanState.grace => switch (plan!.graceUntil) {
           null => null,
           final last =>

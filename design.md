@@ -1053,7 +1053,7 @@ So that a new phone also gets the private lists back. Only if their owner asks f
 | 6f | Google on Android | Needs a Google Cloud project |
 | 7a | The server knows what is paid | Done |
 | 7b | The server checks what is bought in Google Play | Done, not tried with the real one |
-| 7c | Buying it in the app | Next |
+| 7c | Buying it in the app, with a pretend store | Done |
 | 7d | The app opens the real Google Play | Needs a Google Play account |
 
 ### Payments
@@ -1090,6 +1090,15 @@ pretend one to try it without money.
   it ended. That is how it finds out about renewals, cancellations and refunds, without the
   store having to reach it. If the store fails or says that it doesn't know the purchase,
   nothing is taken away before its time.
+- **In the app**, `PlanPurchases` takes what is bought to the server. A purchase isn't
+  finished in the store until the server has it, so closing the app or losing the
+  connection in between loses nothing: the store says it again the next time. What the
+  server refuses isn't finished either, and the store gives the money back.
+- **`PlanStore` is who charges**, seen from the app. There is a pretend one, with
+  `--dart-define=HELADERA_STORE=pretend`. The real one is what is missing: one more class
+  like `PretendStore`, with the `in_app_purchase` package, in `planStoreProvider`. Without
+  a store in the app or in the server, nothing about prices shows.
+- **Prices, and how much the year saves, come from the store.** None is written here.
 - **There are no card numbers or names here**: only the token, the kind, until when, and
   whether it renews.
 - **Without anyone in between.** With a single store, a service that joins several has

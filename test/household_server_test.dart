@@ -11,6 +11,9 @@ import 'package:no_se_que_hay_en_la_heladera/features/household/domain/entities/
 import 'package:no_se_que_hay_en_la_heladera/features/household/domain/repositories/household_repository.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/pages/household_page.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/household/presentation/providers/household_providers.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/plans/data/plan_store.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/plans/data/pretend_store.dart';
+import 'package:no_se_que_hay_en_la_heladera/features/plans/presentation/providers/plan_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/domain/entities/reminder_schedule.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/reminders/presentation/providers/reminder_providers.dart';
 import 'package:no_se_que_hay_en_la_heladera/features/sync/data/account_sync.dart';
@@ -100,6 +103,7 @@ class _Account implements AccountSync {
   List<ServerHome>? homes = const [];
   bool hasVault = false;
   ServerPlan? plan;
+  String? storeTag;
 
   @override
   AccountState state;
@@ -125,6 +129,7 @@ class _Account implements AccountSync {
         homes: homes,
         hasVault: hasVault,
         plan: plan,
+        storeTag: storeTag,
       ),
     );
     return true;
@@ -151,6 +156,17 @@ class _Account implements AccountSync {
     homes = const [(id: 'home', name: 'Casa')];
     await refresh();
     _server.publish(const ServerState(ServerPhase.synced));
+  }
+
+  @override
+  Future<void> buy(String token) async {
+    await _ask('buy');
+    plan = const ServerPlan(
+      kind: 'trial',
+      state: ServerPlanState.active,
+      renews: true,
+    );
+    await refresh();
   }
 
   @override
@@ -192,6 +208,7 @@ void main() {
     List<ServerHome>? homes = const [],
     bool withServer = true,
     String? invitePayload,
+    PlanStore? store,
   }) async {
     tester.view
       ..physicalSize = const Size(420, 1600)
@@ -201,7 +218,8 @@ void main() {
     final server = _Server(households.calls, state);
     account = _Account(server, signedInAs)
       ..homes = homes
-      ..plan = signedInAs.plan;
+      ..plan = signedInAs.plan
+      ..storeTag = signedInAs.storeTag;
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(
       ProviderScope(
@@ -214,6 +232,7 @@ void main() {
           accountSyncProvider.overrideWithValue(withServer ? account : null),
           // It has its own tests.
           vaultSyncProvider.overrideWithValue(null),
+          planStoreProvider.overrideWithValue(store),
           remindersProvider.overrideWith(
             (ref) => Stream.value(const <ReminderSchedule>[]),
           ),
@@ -308,6 +327,33 @@ void main() {
     );
     await tap(tester, 'Conectar este hogar');
     expect(find.text('Código de activación'), findsOneWidget);
+  });
+
+  testWidgets('where plans are sold, connecting offers them or a code',
+      (tester) async {
+    final (_, server) = await open(
+      tester,
+      signedInAs: const AccountState(
+        email: 'ana@example.com',
+        homes: [],
+        storeTag: 'tag',
+      ),
+      store: PretendStore(),
+    );
+    await tap(tester, 'Conectar este hogar');
+    expect(find.text('Planes'), findsOneWidget);
+    await tap(tester, 'Tengo un código de activación');
+    expect(find.text('Código de activación'), findsOneWidget);
+    await tap(tester, 'Cancelar');
+    expect(server.calls, isEmpty);
+
+    // Once it is paid there is nothing else to ask.
+    await tap(tester, 'Conectar este hogar');
+    await tester.tap(find.text('Probar 7 días gratis').first);
+    await tester.pumpAndSettle();
+    await tap(tester, 'Pagar');
+    expect(server.calls, ['buy', 'connect null']);
+    expect(find.text('Lista sincronizada'), findsOneWidget);
   });
 
   testWidgets('connecting the household asks first whose it will be',

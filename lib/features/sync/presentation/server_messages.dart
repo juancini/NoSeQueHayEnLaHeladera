@@ -41,6 +41,14 @@ String serverRefusalMessage(String reason) => switch (reason) {
       'home_owned' => 'Este hogar ya está a nombre de otra cuenta.',
       'too_many_homes' => 'Tu cuenta ya tiene $maxOwnedHomes hogares, que es '
           'el máximo.',
+      'no_store' || 'store_unavailable' => 'La tienda no responde. Probá más '
+          'tarde.',
+      'purchase_taken' => 'Esa compra es de otra cuenta. Entrá con la cuenta '
+          'con la que la hiciste.',
+      'purchase_unknown' || 'purchase_ended' => 'La tienda no encuentra esa '
+          'compra. Si te la cobraron, te la devuelve sola en unos días.',
+      'plan_is_gift' => 'Ya tenés un plan gratis que no vence. Si te cobraron, '
+          'la tienda te lo devuelve sola en unos días.',
       'plan_needed' => 'Tu cuenta ya no tiene un plan activo. Probá de nuevo '
           'con un código de activación.',
       'plan_ended' => 'El plan de este hogar venció. Tus listas siguen acá, y '

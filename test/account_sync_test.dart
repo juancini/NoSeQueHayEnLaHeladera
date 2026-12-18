@@ -483,6 +483,45 @@ void main() {
     expect(ana.account.state.homes, hasLength(2));
   });
 
+  test('what is bought in the store gives the plan, and the home goes on',
+      () async {
+    await registry.close();
+    registry = await Registry.open(
+      databaseFactoryFfi,
+      '${root.path}/central.sqlite',
+      now: () => now,
+      store: PretendStore(now: () => now),
+    );
+    server = HeladeraServer(
+      registry,
+      homes,
+      emails: mailbox,
+      setupCode: _setupCode,
+      log: (_) {},
+    );
+    await signIn(ana);
+    final tag = ana.account.state.storeTag!;
+    final start = now.millisecondsSinceEpoch;
+    await expectLater(
+      ana.account.buy('pretend:month:$start:other'),
+      refuses('purchase_taken'),
+    );
+    await ana.account.buy('pretend:month:$start:$tag');
+    expect(ana.account.state.plan!.kind, 'trial');
+    expect(ana.account.state.plan!.renews, isTrue);
+    await ana.account.connectHome();
+    expect(ana.sync.state.phase, ServerPhase.synced);
+
+    // It ended, and paying again is enough for the home to go on.
+    final id = (await registry.accounts.withEmail(_ana))!.id;
+    await registry.plans
+        .save(id, PlanKind.month, until: now.subtract(Plans.grace));
+    await ana.sync.sync();
+    expect(ana.sync.state.reason, 'plan_ended');
+    await ana.account.buy('pretend:year:$start:$tag');
+    expect(ana.sync.state.phase, ServerPhase.synced);
+  });
+
   test('signing out stops nothing, and works without a connection', () async {
     await signIn(ana);
     await ana.account.connectHome(_setupCode);
