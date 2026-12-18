@@ -31,6 +31,12 @@ android {
         versionName = flutter.versionName
     }
 
+    packaging {
+        // libsodium comes for two processors that Flutter doesn't build for. With
+        // them, such a phone would install the app and then fail to open it.
+        jniLibs.excludes += setOf("lib/x86/libsodium.so", "lib/armeabi/libsodium.so")
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
