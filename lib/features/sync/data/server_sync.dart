@@ -355,8 +355,8 @@ class ServerSync with WidgetsBindingObserver {
   // Getting in
 
   /// Takes the current household to the server. [session] is the key of the
-  /// account it will be of.
-  Future<void> createHome(String setupCode, {String? session}) async {
+  /// account it will be of. If it has a plan, there is no need for [setupCode].
+  Future<void> createHome(String? setupCode, {String? session}) async {
     final account = await _newAccount();
     await ServerSyncPeer(send: _send, key: account.key).createHome(
       homeId: account.homeId,

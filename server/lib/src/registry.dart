@@ -5,6 +5,7 @@ import 'package:sqflite_common/sqlite_api.dart';
 
 import 'accounts.dart';
 import 'central_database.dart';
+import 'plans.dart';
 import 'refusal.dart';
 import 'vaults.dart';
 
@@ -58,8 +59,11 @@ class Registry {
   /// The people who own the homes.
   late final accounts = Accounts(_database, now: _now);
 
+  /// What they have paid.
+  late final plans = Plans(_database, now: _now);
+
   /// Their private lists, encrypted.
-  late final vaults = Vaults(_database, now: _now);
+  late final vaults = Vaults(_database, plans, now: _now);
 
   Future<void> close() => _database.close();
 
@@ -129,6 +133,8 @@ class Registry {
     }
     // Asking again changes nothing. The secret may have changed since then.
     if (owner != null) return;
+    // A home without an owner could only be made with the setup code.
+    await plans.give(account, transaction);
     await transaction.update(
       'home',
       {
@@ -141,16 +147,20 @@ class Registry {
     );
   }
 
-  /// What the phones of a home have to use to sync over wifi. Null when it has no
-  /// owner: then only the phones know it, and nobody can be removed.
-  Future<String?> wifiSecretOf(String homeId) async {
+  /// Whether a home can sync here, and what its phones have to use to sync over
+  /// wifi. Without an owner, only the phones know that, and nobody can be removed.
+  Future<({bool isCovered, String? wifiSecret})> stateOf(String homeId) async {
     final homes = await _database.query(
       'home',
-      columns: ['wifi_secret'],
+      columns: ['owner_id', 'wifi_secret'],
       where: 'id = ? AND owner_id IS NOT NULL',
       whereArgs: [homeId],
     );
-    return homes.isEmpty ? null : homes.first['wifi_secret'] as String?;
+    if (homes.isEmpty) return (isCovered: true, wifiSecret: null);
+    return (
+      isCovered: await plans.covers(homes.first['owner_id']! as String),
+      wifiSecret: homes.first['wifi_secret']! as String,
+    );
   }
 
   /// Takes [phone] out of a home of [owner], in every way it could come back: its

@@ -11,6 +11,7 @@ import 'attempt_limiter.dart';
 import 'email_sender.dart';
 import 'home_store.dart';
 import 'news.dart';
+import 'plans.dart';
 import 'refusal.dart';
 import 'registry.dart';
 import 'vaults.dart';
@@ -101,13 +102,7 @@ class HeladeraServer {
 
       case ('POST', '/homes'):
         final data = await _read(request);
-        await _withCode(request, () async {
-          final setupCode = _setupCode;
-          if (setupCode == null ||
-              !_isSame(setupCode, request.headers['x-setup-code'] ?? '')) {
-            throw const Refusal(403, 'setup_code');
-          }
-        });
+        await _checkCanCreateHomes(request);
         final homeId = _id(data, 'home_id');
         await _registry.createHome(
           homeId: homeId,
@@ -177,6 +172,26 @@ class HeladeraServer {
     }
   }
 
+  /// With a plan there is no need for the setup code. With the code, the account
+  /// gets a plan as a gift.
+  Future<void> _checkCanCreateHomes(Request request) async {
+    final account = request.headers[_sessionHeader] == null
+        ? null
+        : await _signedIn(request);
+    if (account != null && await _registry.plans.covers(account.id)) return;
+    final code = request.headers['x-setup-code'];
+    if (account != null && code == null) {
+      throw const Refusal(402, 'plan_needed');
+    }
+    await _withCode(request, () async {
+      final setupCode = _setupCode;
+      if (setupCode == null || !_isSame(setupCode, code ?? '')) {
+        throw const Refusal(403, 'setup_code');
+      }
+    });
+    if (account != null) await _registry.plans.give(account.id);
+  }
+
   /// Signing in, and what only the owner of a home can do.
   Future<Response> _account(Request request, String path) async {
     final accounts = _registry.accounts;
@@ -229,6 +244,16 @@ class HeladeraServer {
         return _json(200, {
           'email': account.email,
           'has_vault': await _registry.vaults.has(account),
+          'plan': switch (await _registry.plans.of(account)) {
+            null => null,
+            final plan => {
+                'kind': plan.kind.name,
+                'state': plan.state.name,
+                'until': plan.until?.millisecondsSinceEpoch,
+                'grace_until':
+                    plan.until?.add(Plans.grace).millisecondsSinceEpoch,
+              },
+          },
           'homes': [
             for (final home in await accounts.homesOf(account))
               {
@@ -339,19 +364,20 @@ class HeladeraServer {
       throw const Refusal(426, 'protocol');
     }
     _checkClock(request);
+    final home = await _registry.stateOf(phone.homeId);
+    if (!home.isCovered) throw const Refusal(402, 'plan_ended');
     final imageHash = _imagePath.firstMatch(path)?.group(1);
     final id = phone.memberId;
     try {
       switch ((request.method, path)) {
         case ('GET', '/sync'):
-          final wifiSecret = await _registry.wifiSecretOf(phone.homeId);
           return await _homes.use(
             phone.homeId,
-            (home) async => _json(200, {
-              'id': home.copyId,
-              'has_owner': wifiSecret != null,
+            (copy) async => _json(200, {
+              'id': copy.copyId,
+              'has_owner': home.wifiSecret != null,
               // It changes when someone is removed.
-              'wifi_secret': wifiSecret,
+              'wifi_secret': home.wifiSecret,
             }),
           );
 

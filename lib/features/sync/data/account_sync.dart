@@ -9,7 +9,13 @@ import '../../household/domain/entities/household_invite.dart';
 import 'server_sync.dart';
 
 class AccountState {
-  const AccountState({this.email, this.homes, this.hasVault, this.reason});
+  const AccountState({
+    this.email,
+    this.homes,
+    this.hasVault,
+    this.plan,
+    this.reason,
+  });
 
   /// Null when nobody is signed in on this phone.
   final String? email;
@@ -20,10 +26,14 @@ class AccountState {
   /// Whether private lists are saved in the account. Null like [homes].
   final bool? hasVault;
 
+  /// What is paid. Null without a plan, and also while it isn't known.
+  final ServerPlan? plan;
+
   /// Why it is no longer signed in, in the word the server used.
   final String? reason;
 
   bool get isSignedIn => email != null;
+  bool get isCovered => plan?.isGood ?? false;
   bool? owns(String homeId) => homes?.any((home) => home.id == homeId);
 }
 
@@ -76,6 +86,7 @@ class AccountSync {
           email: account.email,
           homes: account.homes,
           hasVault: account.hasVault,
+          plan: account.plan,
         ),
       );
       return true;
@@ -148,7 +159,8 @@ class AccountSync {
   }
 
   /// Takes the current household to the server, in the name of the account.
-  Future<void> connectHome(String setupCode) => _asOwner(
+  /// Without a plan it needs the [setupCode], and gets one as a gift.
+  Future<void> connectHome([String? setupCode]) => _asOwner(
         (session) => _server.createHome(setupCode, session: session),
       );
 
@@ -215,6 +227,8 @@ class AccountSync {
       await action(key);
     } on ServerRefusal catch (refusal) {
       await _onRefusal(refusal, key);
+      // It ended since the last time that it was asked.
+      if (refusal.reason == 'plan_needed') await refresh();
       rethrow;
     }
     await refresh();

@@ -9,17 +9,19 @@ Future<Database> openCentralDatabase(DatabaseFactory factory, String path) =>
     factory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 4,
+        version: 5,
         onCreate: (db, version) async {
           await _createHomes(db);
           await _addAccounts(db);
           await _addVaults(db);
           await _addSessionPhones(db);
+          await _addPlans(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) await _addAccounts(db);
           if (oldVersion < 3) await _addVaults(db);
           if (oldVersion < 4) await _addSessionPhones(db);
+          if (oldVersion < 5) await _addPlans(db);
         },
       ),
     );
@@ -120,4 +122,15 @@ Future<void> _addVaults(Database db) async {
 Future<void> _addSessionPhones(Database db) async {
   await db.execute('ALTER TABLE session ADD COLUMN home_id TEXT');
   await db.execute('ALTER TABLE session ADD COLUMN member_id TEXT');
+}
+
+/// What each account has paid, and until when.
+Future<void> _addPlans(Database db) async {
+  await db.execute('ALTER TABLE account ADD COLUMN plan TEXT');
+  await db.execute('ALTER TABLE account ADD COLUMN plan_until INTEGER');
+  // The ones with a home could only connect it with the setup code.
+  await db.execute(
+    "UPDATE account SET plan = 'gift' "
+    'WHERE id IN (SELECT owner_id FROM home)',
+  );
 }

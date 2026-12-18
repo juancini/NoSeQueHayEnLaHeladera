@@ -6,6 +6,15 @@ import 'package:path/path.dart' as path;
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+const _usage = '''
+Uso:
+  server.dart             enciende el servidor
+  server.dart check       prueba que SQLite ande
+  server.dart restored    después de recuperar una copia del disco
+  server.dart plan EMAIL  muestra el plan de una cuenta
+  server.dart plan EMAIL gift|trial|month|year|none [HASTA]
+                          lo cambia. HASTA es una fecha, como 2027-01-31''';
+
 /// The shortest setup code worth having.
 const _minSetupCode = 16;
 
@@ -24,10 +33,67 @@ Future<void> main(List<String> arguments) async {
         'Listo: $count hogares. Los teléfonos van a volver a mandar todo.',
       );
       exit(0);
+    case ['plan', final email, ...final plan] when plan.length <= 2:
+      await _plan(data, email, plan);
     default:
-      stderr.writeln('Uso: server.dart [check | restored]');
+      stderr.writeln(_usage);
       exit(64);
   }
+}
+
+/// Shows or changes what an account has. It is for giving it to someone, and for
+/// trying what happens when it ends. Google says it for the ones who pay.
+Future<void> _plan(Directory data, String email, List<String> change) async {
+  final kind = PlanKind.values.asNameMap()[change.firstOrNull];
+  final until = change.length < 2 ? null : DateTime.tryParse(change[1]);
+  if (change.isNotEmpty &&
+      ((kind == null && change.first != 'none') ||
+          (change.length == 2 && (until == null || kind == null)))) {
+    stderr.writeln(_usage);
+    exit(64);
+  }
+  final file = File(path.join(data.path, 'central.sqlite'));
+  if (!await file.exists()) {
+    stderr.writeln('No hay ningún servidor en ${data.path}.');
+    exit(66);
+  }
+  final registry = await Registry.open(databaseFactoryFfi, file.path);
+  var exitCode = 0;
+  try {
+    final account = await registry.accounts.withEmail(email);
+    if (account == null) {
+      stderr.writeln('Nadie entró todavía con $email.');
+      exitCode = 66;
+    } else {
+      if (change.isNotEmpty) {
+        await registry.plans.save(
+          account.id,
+          kind,
+          until: until ?? _usualEnd(kind, DateTime.now()),
+        );
+      }
+      stdout.writeln(_describe(await registry.plans.of(account)));
+    }
+  } on Refusal {
+    stderr.writeln('$email no es un email.');
+    exitCode = 64;
+  }
+  await registry.close();
+  exit(exitCode);
+}
+
+DateTime? _usualEnd(PlanKind? kind, DateTime now) => switch (kind) {
+      PlanKind.trial => now.add(const Duration(days: 7)),
+      PlanKind.month => DateTime(now.year, now.month + 1, now.day),
+      PlanKind.year => DateTime(now.year + 1, now.month, now.day),
+      PlanKind.gift || null => null,
+    };
+
+String _describe(Plan? plan) {
+  if (plan == null) return 'Sin plan.';
+  final until = plan.until?.toIso8601String().split('T').first;
+  return '${plan.kind.name}, ${plan.state.name}, '
+      '${until == null ? 'sin vencimiento' : 'hasta $until'}.';
 }
 
 Directory _homesIn(Directory data) => Directory(path.join(data.path, 'homes'));

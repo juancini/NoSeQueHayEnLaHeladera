@@ -106,7 +106,8 @@ class ServerSyncPeer implements SyncPeer {
         'x-time': '${DateTime.now().millisecondsSinceEpoch}',
       };
 
-  /// Takes a household to the server. [setupCode] is the one of whoever runs it.
+  /// Takes a household to the server. [setupCode] is the one of whoever runs it,
+  /// and isn't needed when the account of the [owner] has a plan.
   /// Without an [owner] it is nobody's, as before there were accounts.
   ///
   /// This and [acceptInvite] can be asked again with the same key when the answer
@@ -114,7 +115,7 @@ class ServerSyncPeer implements SyncPeer {
   Future<void> createHome({
     required String homeId,
     required String memberId,
-    required String setupCode,
+    required String? setupCode,
     HomeOwner? owner,
   }) =>
       _ask(
@@ -126,7 +127,10 @@ class ServerSyncPeer implements SyncPeer {
           'key': _key,
           ...?owner?._data,
         },
-        {'x-setup-code': setupCode, ...?owner?._headers},
+        {
+          if (setupCode != null) 'x-setup-code': setupCode,
+          ...?owner?._headers,
+        },
       );
 
   /// Gives an [owner] to the household of this phone, which is already there.
@@ -268,8 +272,13 @@ class ServerAccount {
 
   /// With the [phoneKey] that this phone uses to sync, the server knows that the
   /// session is on it, and ends it if the phone is removed from the home.
-  Future<({String email, List<ServerHome> homes, bool hasVault})>
-      read({String? phoneKey}) async {
+  Future<
+      ({
+        String email,
+        List<ServerHome> homes,
+        bool hasVault,
+        ServerPlan? plan,
+      })> read({String? phoneKey}) async {
     final answer = await _askJson(_send, 'GET', '/account', {
       _header: _key,
       if (phoneKey != null) HttpHeaders.authorizationHeader: 'Bearer $phoneKey',
@@ -282,6 +291,7 @@ class ServerAccount {
             (id: id, name: home['name'] as String? ?? ''),
       ],
       hasVault: answer['has_vault'] == true,
+      plan: ServerPlan._read(answer['plan']),
     );
   }
 
@@ -396,6 +406,51 @@ class ServerAccount {
     throw const FormatException('La respuesta del servidor no es válida');
   }
 }
+
+/// What an account has paid, as the server says it.
+class ServerPlan {
+  const ServerPlan({
+    required this.kind,
+    required this.state,
+    this.until,
+    this.graceUntil,
+  });
+
+  static ServerPlan? _read(Object? data) => switch (data) {
+        {
+          'kind': final String kind,
+          'state': final String state,
+          'until': final int? until,
+          'grace_until': final int? graceUntil,
+        } =>
+          ServerPlan(
+            kind: kind,
+            state: ServerPlanState.values.asNameMap()[state] ??
+                ServerPlanState.active,
+            until: _date(until),
+            graceUntil: _date(graceUntil),
+          ),
+        _ => null,
+      };
+
+  static DateTime? _date(int? millis) =>
+      millis == null ? null : DateTime.fromMillisecondsSinceEpoch(millis);
+
+  /// `gift`, `trial`, `month` or `year`. A newer server may have others.
+  final String kind;
+  final ServerPlanState state;
+
+  /// Null when it has no end.
+  final DateTime? until;
+
+  /// Until when there is time to renew it before anything stops.
+  final DateTime? graceUntil;
+
+  /// Whether what is paid can be used.
+  bool get isGood => state != ServerPlanState.ended;
+}
+
+enum ServerPlanState { active, grace, ended }
 
 typedef ServerVault = ({String? version, Uint8List? data, bool isErased});
 

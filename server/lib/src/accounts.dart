@@ -211,6 +211,17 @@ class Accounts {
         whereArgs: [fingerprint(key), homeId, memberId],
       );
 
+  /// For whoever runs the server. Null when nobody signed in with [email].
+  Future<SignedInAccount?> withEmail(String email) async {
+    final account = await _one(_database, 'account', 'email', readEmail(email));
+    return account == null
+        ? null
+        : SignedInAccount(
+            id: account['id']! as String,
+            email: account['email']! as String,
+          );
+  }
+
   Future<void> signOut(String key) => _database.delete(
         'session',
         where: 'key_hash = ?',

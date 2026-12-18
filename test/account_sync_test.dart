@@ -447,6 +447,42 @@ void main() {
     expect(beto.sync.state.hasOwner, isNull);
   });
 
+  test('the plan of the owner is for the whole home', () async {
+    await signIn(ana);
+    expect(ana.account.state.isCovered, isFalse);
+    await expectLater(ana.account.connectHome(), refuses('plan_needed'));
+    await ana.account.connectHome(_setupCode);
+    expect(ana.account.state.plan!.kind, 'gift');
+    await beto.sync.join((await ana.sync.createInvite())!);
+
+    final id = (await registry.accounts.withEmail(_ana))!.id;
+    await registry.plans.save(
+      id,
+      PlanKind.month,
+      until: now.subtract(Plans.grace),
+    );
+    for (final phone in [ana, beto]) {
+      await phone.add('Pan');
+      await phone.sync.sync();
+      expect(phone.sync.state.phase, ServerPhase.refused);
+      expect(phone.sync.state.reason, 'plan_ended');
+      expect(await phone.products, ['Pan']);
+    }
+
+    // The app didn't know that it ended, and finds out.
+    expect(ana.account.state.isCovered, isTrue);
+    await ana.households.createHousehold('Playa', 'Ana');
+    await expectLater(ana.account.connectHome(), refuses('plan_needed'));
+    expect(ana.account.state.isCovered, isFalse);
+    expect(ana.account.state.plan!.state, ServerPlanState.ended);
+
+    await registry.plans.save(id, PlanKind.year, until: DateTime(2999));
+    await beto.sync.sync();
+    expect(beto.sync.state.phase, ServerPhase.synced);
+    await ana.account.connectHome();
+    expect(ana.account.state.homes, hasLength(2));
+  });
+
   test('signing out stops nothing, and works without a connection', () async {
     await signIn(ana);
     await ana.account.connectHome(_setupCode);

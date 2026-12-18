@@ -179,6 +179,59 @@ void main() {
     expect(await server.stop(), 0, reason: server.output);
   });
 
+  test('a plan can be given by hand while it is on', () async {
+    final server = await _Server.start(data, emails: 'console');
+    final send = ServerSyncPeer.over(client, server.address);
+    await ServerAccount.requestCode(send, 'ana@example.com');
+    final code = RegExp(r'Código para entrar: (\d{6})');
+    while (!code.hasMatch(server.output)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    final account =
+        ServerAccount(send: send, key: base64UrlEncode(List.filled(32, 1)));
+    await account.signIn(
+      email: 'ana@example.com',
+      code: code.firstMatch(server.output)!.group(1)!,
+    );
+
+    Future<(int, String)> plan(List<String> arguments) async {
+      final result = await Process.run(
+        _Server._dart,
+        ['run', 'bin/server.dart', 'plan', ...arguments],
+        environment: {'HELADERA_DATA': data.path},
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      );
+      return (result.exitCode, '${result.stdout}${result.stderr}');
+    }
+
+    expect(await plan(['ana@example.com']), (0, 'Sin plan.\n'));
+    expect(
+      await plan(['Ana@example.com', 'month', '2999-01-31']),
+      (0, 'month, active, hasta 2999-01-31.\n'),
+    );
+    // It takes effect at once.
+    expect((await account.read()).plan!.kind, 'month');
+    expect(
+      await plan(['ana@example.com', 'gift']),
+      (0, 'gift, active, sin vencimiento.\n'),
+    );
+    await plan(['ana@example.com', 'none']);
+    expect((await account.read()).plan, isNull);
+
+    final (unknown, message) = await plan(['eva@example.com', 'gift']);
+    expect(unknown, 66);
+    expect(message, contains('Nadie entró'));
+    for (final wrong in [
+      ['ana@example.com', 'free'],
+      ['ana@example.com', 'month', 'tomorrow'],
+      ['ana@example.com', 'none', '2999-01-31'],
+    ]) {
+      expect((await plan(wrong)).$1, 64, reason: '$wrong');
+    }
+    expect(await server.stop(), 0, reason: server.output);
+  });
+
   test('does not start if it is not clear how to send emails', () async {
     await expectLater(
       _Server.start(data, emails: 'resend'),

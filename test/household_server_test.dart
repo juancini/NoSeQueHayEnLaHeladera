@@ -99,6 +99,7 @@ class _Account implements AccountSync {
   /// The homes that the server says it has, or null when it can't be reached.
   List<ServerHome>? homes = const [];
   bool hasVault = false;
+  ServerPlan? plan;
 
   @override
   AccountState state;
@@ -119,7 +120,12 @@ class _Account implements AccountSync {
   Future<bool> refresh() async {
     if (!state.isSignedIn || homes == null) return false;
     publish(
-      AccountState(email: state.email, homes: homes, hasVault: hasVault),
+      AccountState(
+        email: state.email,
+        homes: homes,
+        hasVault: hasVault,
+        plan: plan,
+      ),
     );
     return true;
   }
@@ -140,7 +146,7 @@ class _Account implements AccountSync {
   }
 
   @override
-  Future<void> connectHome(String setupCode) async {
+  Future<void> connectHome([String? setupCode]) async {
     await _ask('connect $setupCode');
     homes = const [(id: 'home', name: 'Casa')];
     await refresh();
@@ -193,7 +199,9 @@ void main() {
     addTearDown(tester.view.reset);
     final households = _Households(household);
     final server = _Server(households.calls, state);
-    account = _Account(server, signedInAs)..homes = homes;
+    account = _Account(server, signedInAs)
+      ..homes = homes
+      ..plan = signedInAs.plan;
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(
       ProviderScope(
@@ -274,6 +282,32 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(server.calls.last, 'sync');
+  });
+
+  testWidgets('with a plan there is no need for the setup code',
+      (tester) async {
+    final (_, server) = await open(
+      tester,
+      signedInAs: const AccountState(
+        email: 'ana@example.com',
+        homes: [],
+        plan: ServerPlan(kind: 'year', state: ServerPlanState.grace),
+      ),
+    );
+    await tap(tester, 'Conectar este hogar');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(server.calls, ['connect null']);
+
+    await open(
+      tester,
+      signedInAs: const AccountState(
+        email: 'ana@example.com',
+        homes: [],
+        plan: ServerPlan(kind: 'year', state: ServerPlanState.ended),
+      ),
+    );
+    await tap(tester, 'Conectar este hogar');
+    expect(find.text('Código de activación'), findsOneWidget);
   });
 
   testWidgets('connecting the household asks first whose it will be',

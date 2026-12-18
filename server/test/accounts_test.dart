@@ -171,6 +171,7 @@ void main() {
     expect(account.data, {
       'email': _ana,
       'has_vault': false,
+      'plan': null,
       'homes': <Object?>[],
     });
 

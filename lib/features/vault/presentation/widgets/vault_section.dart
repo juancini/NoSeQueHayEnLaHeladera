@@ -15,8 +15,8 @@ import 'recovery_code_dialogs.dart';
 
 /// Saves the private lists in the account, and brings them back.
 ///
-/// It only shows to who can use it: someone signed in who has a home in their
-/// name, or private lists in their account.
+/// It only shows to who can use it: someone signed in who has a plan, or private
+/// lists in their account.
 class VaultSection extends ConsumerStatefulWidget {
   const VaultSection({required this.vault, super.key});
 
@@ -162,7 +162,7 @@ class _VaultSectionState extends ConsumerState<VaultSection> {
         );
     final isOff = state.phase == VaultPhase.off;
     final hasOthers = account.hasVault ?? false;
-    final canSave = account.homes?.isNotEmpty ?? false;
+    final canSave = account.isCovered;
     if (!account.isSignedIn || (isOff && !hasOthers && !canSave)) {
       return const SizedBox.shrink();
     }

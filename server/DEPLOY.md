@@ -61,6 +61,12 @@ hogar con el código del paso 4, y los demás entran con una invitación suya.
 
 - **Una versión nueva:** el mismo `fly deploy`. Corta unos segundos y los teléfonos se
   reconectan solos. Si el servidor nuevo no puede usar SQLite, ni se llega a construir.
+- **Regalarle el plan a alguien** que ya entró con su email, sin darle el código:
+
+  ```sh
+  fly ssh console --config server/fly.toml -C "dart run bin/server.dart plan ana@example.com gift"
+  ```
+
 - **Ver qué pasa:** `fly logs --config server/fly.toml`. No dice nombres, productos ni
   claves.
 

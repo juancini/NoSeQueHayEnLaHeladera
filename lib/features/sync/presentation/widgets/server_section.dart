@@ -43,11 +43,14 @@ class _ServerSectionState extends ConsumerState<ServerSection> {
       return;
     }
     if (!mounted) return;
-    final code = await showDialog<String>(
-      context: context,
-      builder: (_) => const _SetupCodeDialog(),
-    );
-    if (code == null || !mounted) return;
+    String? code;
+    if (!widget.account.state.isCovered) {
+      code = await showDialog<String>(
+        context: context,
+        builder: (_) => const _SetupCodeDialog(),
+      );
+      if (code == null || !mounted) return;
+    }
     setState(() => _connecting = true);
     final problem = await problemAsking(() => widget.account.connectHome(code));
     if (!mounted) return;

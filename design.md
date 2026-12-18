@@ -945,7 +945,8 @@ is built with `--dart-define=HELADERA_SERVER=https://…`.
   - **Homes:** their id and when they were created. With an owner, also which account
     it is, their name, and their wifi secret.
   - **Accounts:** their email and when they were created, and a fingerprint of the key of
-    each phone where they are signed in, with which phone of which home it is.
+    each phone where they are signed in, with which phone of which home it is. What they
+    have paid, and until when.
   - **Sign-in codes:** the fingerprint of the last one for each email, when it was sent,
     how many times it was tried, and how many were sent that day.
   - **Phones:** which home and member each one is, the fingerprint of its key, and when
@@ -1018,14 +1019,13 @@ So that a new phone also gets the private lists back. Only if their owner asks f
   them, asks first. Deleting the account forgets the key.
 - **On the screen** it is **Mis listas privadas**, in Tu hogar. It only shows to who can
   use it, nothing is saved until they ask, and the code can be seen again at any time.
-- **Only for accounts with a home here**, up to 50 MB, until there are payments. Getting
-  them back is always possible.
+- **Only for accounts with a plan**, up to 50 MB. Getting them back is always possible.
 
 ### Limits
 
 - Per home: 20 phones, 20 invites at once, 5,000 products and 200 MB. A full home can
   still change and delete what it has.
-- Creating a home needs a setup code that only we know, until there are payments.
+- Creating a home needs an account with a plan, or the setup code, that only we know.
 - 20 wrong codes from the same address stop it from trying more for 10 minutes. Old keys
   don't count: a removed phone would block the others on its network.
 - A message can have up to 1 MB and a drawing up to 10 MB, as between phones. Big homes
@@ -1050,25 +1050,40 @@ So that a new phone also gets the private lists back. Only if their owner asks f
 | 6d | Private lists saved in the account | Done |
 | 6e | Removing a phone | Done |
 | 6f | Google on Android | Needs the app's id and a Google Cloud project |
-| 7 | Payments | |
+| 7a | The server knows what is paid | Done |
+| 7b | Buying it with Google Play | Needs the app's id and a Google Play account |
 
-### Payments (not built yet)
+### Payments
+
+The server knows what each account has paid. Buying it in the app comes next.
+
+- **It is the account that is paid, and until when.** It covers up to 5 homes, and everyone
+  in them. A home whose owner has no plan doesn't sync through the server.
+- **Kinds:** a gift, the free trial, a month or a year. A gift may have no end.
+- **The setup code gives a gift**, so our home stays free. With a plan it isn't asked for.
+  Accounts that had a home before there were plans got the gift too, since they needed the
+  code to connect it. Homes without an owner are from then as well: they keep syncing, and
+  whoever puts one in their name gets the gift.
+- **When it ends there are 7 days** in which everything works, to renew it. After that, the
+  sync through the server stops, and so does saving private lists. The phones keep
+  everything, sync over Wi-Fi goes on, and the owner can still bring their homes and their
+  private lists back, remove people and delete the account. Paying again is enough.
+- **The app is never the one that says it is paid**, and there is no code that could be
+  shared.
+- `server.dart plan EMAIL …` shows or changes it by hand, to give it to someone or to try
+  what happens when it ends.
+
+Still to do:
 
 - **Google Play, without anyone in between.** The server asks Google itself whether a
   purchase is real, and Google tells the server about renewals, cancellations and
-  refunds. With a single store, a service that joins several has nothing to add.
-- **It is the account that is paid, and until when**, along with which store said so.
-  Adding Apple later is one more store that can say it, directly or through a service
-  that joins them, and someone who paid on Android is also covered on an iPhone.
+  refunds. With a single store, a service that joins several has nothing to add. Adding
+  Apple later is one more that can say it, and someone who paid on Android is also covered
+  on an iPhone.
 - **One plan, paid by month or by year.** The year costs 10% less than twelve months. The
   first week is free.
-- **It covers up to 5 homes**, and everyone in them. Before showing a price, the app says
-  if the home is already covered by someone else.
-- **The app is never the one that says it is paid**, and there is no code that could be
-  shared.
-- **When it ends**, there are a few days of grace and then the sync through the server
-  stops. The phones keep their lists, and sync over Wi-Fi goes on.
-- **The setup code becomes a gift code**, so our home stays free.
+- **Before showing a price**, the app says if the home is already covered by someone else.
+- **Deleting the account** has to warn that it doesn't cancel what is paid in the store.
 
 ### In the app
 

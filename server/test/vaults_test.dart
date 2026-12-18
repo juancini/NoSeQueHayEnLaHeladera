@@ -191,13 +191,13 @@ void main() {
     expect((await ana.readVault()).isErased, isFalse);
   });
 
-  test('it is for who has a home here, but getting it back is for everyone',
+  test('it is for who has a plan, but getting it back is for everyone',
       () async {
     final beto = await signIn(2, covered: false);
-    await expectLater(save(beto, null), refuses(403, 'vault_not_covered'));
+    await expectLater(save(beto, null), refuses(402, 'vault_not_covered'));
     await expectLater(
       beto.writeVaultDrawing(name, drawing),
-      refuses(403, 'vault_not_covered'),
+      refuses(402, 'vault_not_covered'),
     );
     expect((await beto.readVault()).version, isNull);
     await beto.eraseVault();

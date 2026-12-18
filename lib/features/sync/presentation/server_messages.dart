@@ -41,8 +41,12 @@ String serverRefusalMessage(String reason) => switch (reason) {
       'home_owned' => 'Este hogar ya está a nombre de otra cuenta.',
       'too_many_homes' => 'Tu cuenta ya tiene $maxOwnedHomes hogares, que es '
           'el máximo.',
-      'vault_not_covered' => 'Para guardar tus listas privadas tiene que haber '
-          'un hogar a tu nombre.',
+      'plan_needed' => 'Tu cuenta ya no tiene un plan activo. Probá de nuevo '
+          'con un código de activación.',
+      'plan_ended' => 'El plan de este hogar venció. Tus listas siguen acá, y '
+          'por wifi se siguen sincronizando.',
+      'vault_not_covered' => 'Para guardar tus listas privadas, tu cuenta '
+          'necesita un plan activo.',
       'vault_empty' => 'Ya no hay listas privadas guardadas en tu cuenta.',
       'vault_full' => 'Tus listas privadas ocupan demasiado. Eliminá algunos '
           'productos con dibujo.',

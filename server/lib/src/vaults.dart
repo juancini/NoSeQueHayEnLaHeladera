@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:sqflite_common/sqlite_api.dart';
 
 import 'accounts.dart';
+import 'plans.dart';
 import 'refusal.dart';
 
 /// What the server answers about a vault. Without a [version] there never was one,
@@ -18,7 +19,11 @@ typedef StoredVault = ({String? version, String? data, bool isErased});
 /// That is why the phones do the merging. All that this does is never let one
 /// write over a version it hasn't seen.
 class Vaults {
-  Vaults(this._database, {DateTime Function() now = DateTime.now}) : _now = now;
+  Vaults(
+    this._database,
+    this._plans, {
+    DateTime Function() now = DateTime.now,
+  }) : _now = now;
 
   /// In base64, as everything here.
   static const maxDataLength = 2 * 1024 * 1024;
@@ -28,6 +33,7 @@ class Vaults {
   static const _unusedLife = Duration(days: 1);
 
   final Database _database;
+  final Plans _plans;
   final DateTime Function() _now;
 
   Future<bool> has(SignedInAccount account) async =>
@@ -128,20 +134,14 @@ class Vaults {
         await _save(transaction, account, version: _newVersion(), data: null);
       });
 
-  /// Until there are payments, whoever has a home here could connect it with the
-  /// setup code. Otherwise any email could use the disk.
+  /// Only for saving. Getting them back is always possible.
   Future<void> _checkCovered(
     Transaction transaction,
     SignedInAccount account,
   ) async {
-    final homes = await transaction.query(
-      'home',
-      columns: ['id'],
-      where: 'owner_id = ?',
-      whereArgs: [account.id],
-      limit: 1,
-    );
-    if (homes.isEmpty) throw const Refusal(403, 'vault_not_covered');
+    if (!await _plans.covers(account.id, transaction)) {
+      throw const Refusal(402, 'vault_not_covered');
+    }
   }
 
   Future<Map<String, Object?>?> _read(

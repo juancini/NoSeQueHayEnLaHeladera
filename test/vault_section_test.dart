@@ -68,6 +68,7 @@ void main() {
     email: 'ana@example.com',
     homes: [(id: 'home', name: 'Casa')],
     hasVault: false,
+    plan: ServerPlan(kind: 'gift', state: ServerPlanState.active),
   );
   const withLists = AccountState(
     email: 'ana@example.com',
@@ -125,7 +126,7 @@ void main() {
     expect(find.textContaining('Solo están en este teléfono'), findsOneWidget);
     vault.problem = const ServerRefusal(403, 'vault_not_covered');
     await tap(tester, 'Guardar mis listas');
-    expect(find.textContaining('un hogar a tu nombre'), findsOneWidget);
+    expect(find.textContaining('necesita un plan activo'), findsOneWidget);
     expect(find.byType(AlertDialog), findsNothing);
 
     vault.problem = null;
@@ -269,7 +270,7 @@ void main() {
       (tester) async {
     for (final (account, shows) in [
       (const AccountState(), false),
-      // Without a home in their name, nor anything saved.
+      // Without a plan, nor anything saved.
       (const AccountState(email: 'ana@example.com', homes: []), false),
       (const AccountState(email: 'ana@example.com'), false),
       (covered, true),
