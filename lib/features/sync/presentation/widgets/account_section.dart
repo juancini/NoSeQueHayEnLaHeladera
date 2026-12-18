@@ -100,12 +100,15 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
           loading: () => widget.account.state,
           error: (_, __) => widget.account.state,
         );
-    final isConnected = ref.watch(serverStateProvider).when(
-          data: (state) => state.phase != ServerPhase.disconnected,
-          loading: () => false,
-          error: (_, __) => false,
+    // What the server said the last time. Null when the household isn't there.
+    final hasOwner = ref.watch(serverStateProvider).when(
+          data: (state) => state.phase == ServerPhase.disconnected
+              ? null
+              : state.hasOwner,
+          loading: () => null,
+          error: (_, __) => null,
         );
-    if (!state.isSignedIn && !isConnected && state.reason == null) {
+    if (!state.isSignedIn && hasOwner == null && state.reason == null) {
       return const SizedBox.shrink();
     }
     return Padding(
@@ -114,13 +117,18 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
         icon: Icons.person,
         title: 'Mi cuenta',
         children: state.email == null
-            ? _buildSignedOut(context, state)
-            : _buildSignedIn(context, state, isConnected: isConnected),
+            ? _buildSignedOut(context, state, hasOwner: hasOwner)
+            : _buildSignedIn(context, state, hasOwner: hasOwner),
       ),
     );
   }
 
-  List<Widget> _buildSignedOut(BuildContext context, AccountState state) => [
+  List<Widget> _buildSignedOut(
+    BuildContext context,
+    AccountState state, {
+    required bool? hasOwner,
+  }) =>
+      [
         if (state.reason case final reason?) ...[
           SyncStatusBox(
             icon: Icons.error_outline,
@@ -129,10 +137,13 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
           ),
           const SizedBox(height: 12),
         ],
-        if (widget.householdId != null) ...[
-          const Text(
-            '¿Conectaste vos este hogar? Entrá y ponelo a tu nombre. Los demás '
-            'no necesitan una cuenta.',
+        if (hasOwner != null) ...[
+          Text(
+            hasOwner
+                ? 'Este hogar ya está a nombre de alguien, así que no te hace '
+                    'falta una cuenta. Si es la tuya, entrá para manejarlo.'
+                : '¿Conectaste vos este hogar? Entrá y ponelo a tu nombre. Los '
+                    'demás no necesitan una cuenta.',
           ),
           const SizedBox(height: 12),
         ],
@@ -146,7 +157,7 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
   List<Widget> _buildSignedIn(
     BuildContext context,
     AccountState state, {
-    required bool isConnected,
+    required bool? hasOwner,
   }) {
     final householdId = widget.householdId;
     final isMine = householdId == null ? null : state.owns(householdId);
@@ -160,8 +171,11 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
       if (isMine ?? false) ...[
         const Text('Este hogar está a tu nombre.'),
         const SizedBox(height: 12),
-      ] else if (isMine == false && isConnected) ...[
-        const Text('Este hogar todavía no está a tu nombre.'),
+      ] else if (isMine == false && (hasOwner ?? false)) ...[
+        const Text('Este hogar está a nombre de otra cuenta.'),
+        const SizedBox(height: 12),
+      ] else if (isMine == false && hasOwner == false) ...[
+        const Text('Este hogar todavía no está a nombre de nadie.'),
         const SizedBox(height: 8),
         CafeButton(
           icon: Icons.home_rounded,

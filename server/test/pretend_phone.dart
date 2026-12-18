@@ -13,8 +13,35 @@ class PretendPhone {
     this.homeId,
     this.database,
     this.drawings,
-    this._send,
-  );
+    this._send, {
+    String? key,
+  }) : key = key ??
+            base64Url.encode(
+              List.generate(32, (_) => Random.secure().nextInt(256)),
+            );
+
+  /// What Android does on a new phone: the same app, key included, with what it
+  /// had when the copy was made.
+  Future<PretendPhone> copyTo(Directory folder, DatabaseFactory factory) async {
+    await folder.create(recursive: true);
+    await database.database.execute(
+      'VACUUM INTO ?',
+      ['${folder.path}/phone.sqlite'],
+    );
+    final copy = DrawingStore(documentsDirectory: () async => folder);
+    for (final row in await database.database.query('product')) {
+      final drawing = await drawings.read(row['image_src'] as String?);
+      if (drawing != null) await copy.save(drawing);
+    }
+    return PretendPhone._(
+      memberId,
+      homeId,
+      await HouseholdDatabase.open(factory, '${folder.path}/phone.sqlite'),
+      copy,
+      _send,
+      key: key,
+    );
+  }
 
   /// A phone that already has the home, but isn't connected to the server.
   static Future<PretendPhone> inHome(
@@ -56,9 +83,7 @@ class PretendPhone {
   final HouseholdDatabase database;
   final DrawingStore drawings;
   final ServerSend _send;
-  final String key = base64Url.encode(
-    List.generate(32, (_) => Random.secure().nextInt(256)),
-  );
+  final String key;
 
   late final peer = ServerSyncPeer(send: _send, key: key);
   late final _store = SyncStore(database, imageStorage: drawings);

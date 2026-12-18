@@ -37,9 +37,14 @@ class ServerSyncPeer implements SyncPeer {
   final ServerSend _send;
   final String _key;
 
+  /// Whether the household is of some account. Null until it syncs.
+  bool? get hasOwner => _hasOwner;
+  bool? _hasOwner;
+
   @override
   Future<String> identify() async {
     final answer = await _ask('GET', '/sync');
+    _hasOwner = answer['has_owner'] as bool?;
     final id = answer['id'];
     if (id is! String || id.isEmpty) {
       throw const FormatException('La respuesta del servidor no es válida');
@@ -267,13 +272,35 @@ class ServerAccount {
     );
   }
 
+  /// What it takes to bring a home of the account to a phone that has nothing:
+  /// the same as in an invite, with a code for the server.
+  Future<({String name, String wifiSecret, String code})> returnTo(
+    String homeId,
+  ) async {
+    final answer =
+        await _ask('POST', '/homes/return', {'home_id': homeId});
+    if (answer
+        case {
+          'name': final String name,
+          'wifi_secret': final String wifiSecret,
+          'code': final String code,
+        }) {
+      return (name: name, wifiSecret: wifiSecret, code: code);
+    }
+    throw const FormatException('La respuesta del servidor no es válida');
+  }
+
   Future<void> signOut() => _ask('POST', '/account/sign-out');
 
   /// The account, and its homes on the server.
   Future<void> delete() => _ask('DELETE', '/account');
 
-  Future<Map<String, Object?>> _ask(String method, String path) =>
-      _askJson(_send, method, path, {_header: _key});
+  Future<Map<String, Object?>> _ask(
+    String method,
+    String path, [
+    Map<String, Object?>? data,
+  ]) =>
+      _askJson(_send, method, path, {_header: _key}, data);
 
   static String _email(Map<String, Object?> answer) {
     if (answer case {'email': final String email}) return email;

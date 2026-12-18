@@ -280,6 +280,66 @@ void main() {
     expect(beto.account.state.email, 'beto@example.com');
   });
 
+  test('a new phone brings the home back with the account', () async {
+    await signIn(ana);
+    await ana.account.connectHome(_setupCode);
+    await beto.sync.join((await ana.sync.createInvite())!);
+    await ana.add('Leche');
+    await ana.sync.sync();
+
+    // Ana's phone is lost, and this one has nothing.
+    final fresh = await phone('new');
+    await signIn(fresh);
+    final homeId = fresh.account.state.homes!.single.id;
+    expect(homeId, await ana.homeId);
+    final invite = await fresh.account.returnTo(homeId);
+    await fresh.households.joinFromQr(invite.toPayload(), 'Ana');
+    await fresh.sync.join(invite.serverCode!);
+    expect(fresh.sync.state.phase, ServerPhase.synced);
+    expect(fresh.sync.state.hasOwner, isTrue);
+    expect(await fresh.products, ['Leche']);
+    expect(fresh.account.state.owns(await fresh.homeId), isTrue);
+    // Over the wifi it also understands the others.
+    expect(
+      await fresh.database.readLocalState('household_secret'),
+      await beto.database.readLocalState('household_secret'),
+    );
+
+    await fresh.add('Pan');
+    await fresh.sync.sync();
+    await beto.sync.sync();
+    expect(await beto.products, ['Leche', 'Pan']);
+    // As someone new, whatever the name.
+    final people = await beto.households.watchMembers().first;
+    expect(people.map((member) => member.name), ['Beto', 'Ana', 'Ana']);
+
+    await expectLater(
+      fresh.account.returnTo('00000000-0000-4000-8000-000000000000'),
+      refuses('home_unknown'),
+    );
+    expect(fresh.account.state.isSignedIn, isTrue);
+  });
+
+  test('everyone finds out that the home has an owner', () async {
+    await ana.sync.createHome(_setupCode);
+    await beto.sync.join((await ana.sync.createInvite())!);
+    expect(beto.sync.state.hasOwner, isFalse);
+    await signIn(ana);
+    await ana.account.linkHome();
+    await ana.sync.sync();
+    await beto.sync.sync();
+    expect(ana.sync.state.hasOwner, isTrue);
+    expect(beto.sync.state.hasOwner, isTrue);
+
+    // Of another one it knows nothing until the server says.
+    await beto.households.createHousehold('Otra', 'Beto');
+    await beto.sync.refresh();
+    beto.online = false;
+    await beto.sync.join('a-code-to-use-later');
+    expect(beto.sync.state.phase, ServerPhase.retrying);
+    expect(beto.sync.state.hasOwner, isNull);
+  });
+
   test('signing out stops nothing, and works without a connection', () async {
     await signIn(ana);
     await ana.account.connectHome(_setupCode);

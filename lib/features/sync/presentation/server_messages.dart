@@ -37,6 +37,7 @@ String serverRefusalMessage(String reason) => switch (reason) {
       'sign_in_code' => 'Ese código no sirve: puede estar mal escrito o haber '
           'vencido. Revisalo o pedí otro.',
       'session' => 'Se cerró tu cuenta en este teléfono. Volvé a entrar.',
+      'home_unknown' => 'Ese hogar ya no está a tu nombre.',
       'home_owned' => 'Este hogar ya está a nombre de otra cuenta.',
       'too_many_homes' => 'Tu cuenta ya tiene $maxOwnedHomes hogares, que es '
           'el máximo.',

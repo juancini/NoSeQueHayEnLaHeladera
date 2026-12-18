@@ -78,6 +78,9 @@ recuperar una copia del disco. Para ponerlo en internet, mirá [DEPLOY.md](DEPLO
 - `POST /homes`: crea un hogar y conecta al teléfono que lo pide. Necesita el código
   en `X-Setup-Code`. Con una sesión en `X-Session`, el hogar queda a nombre de esa cuenta.
 - `POST /homes/link`: lo mismo para un hogar que ya existe y no es de nadie.
+- `POST /homes/return`: a quien es dueño de un hogar, lo que necesita para volver a entrar
+  desde un teléfono nuevo: su nombre, su secreto del wifi y un código como los de
+  `/invites`.
 - `POST /account/code`: manda un código de 6 números a un email. Sirve 10 minutos.
 - `POST /account/sign-in`: entra con ese código. La primera vez crea la cuenta.
 - `GET /account`: el email y los hogares de la cuenta.
@@ -90,7 +93,8 @@ recuperar una copia del disco. Para ponerlo en internet, mirá [DEPLOY.md](DEPLO
   hogar cambió algo, y `.` cada 25 segundos para que no se corte.
 - `GET /sync`, `POST /sync/manifest`, `/sync/images/…` y `POST /sync`: lo mismo que se
   piden dos teléfonos entre sí. Necesitan la clave, la versión de los mensajes en
-  `X-Protocol` y la hora del teléfono en `X-Time`.
+  `X-Protocol` y la hora del teléfono en `X-Time`. `GET /sync` dice también si el hogar
+  es de alguna cuenta.
 
 Cada teléfono inventa su propia clave. El servidor solo guarda la huella de las claves
 y de los códigos, nunca los escribe en el registro, y repetir un pedido cuya respuesta

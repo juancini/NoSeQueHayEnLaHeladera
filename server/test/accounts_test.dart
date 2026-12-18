@@ -302,6 +302,64 @@ void main() {
     expectRefusal(await createHome(2, session: 9), 401, 'session');
   });
 
+  test('an account can go back to its homes, and only to them', () async {
+    Future<_Answer> goBack(int number, {required int session}) => ask(
+          'POST',
+          '/homes/return',
+          data: {'home_id': _uuid(number)},
+          headers: {'X-Session': _key(session)},
+        );
+    Future<_Answer> accept(Object? code, int phone) => ask(
+          'POST',
+          '/invites/accept',
+          data: {
+            'code': code,
+            'member_id': _uuid(phone),
+            'key': _key(phone),
+          },
+        );
+
+    await signIn();
+    await signIn(email: 'beto@example.com', key: 2);
+    await createHome(1, session: 1);
+    await createHome(3);
+    final home = await goBack(1, session: 1);
+    expect(
+      (home.status, home.data['name'], home.data['wifi_secret']),
+      (200, 'Casa 1', _key(200)),
+    );
+    expect((await accept(home.data['code'], 50)).data['home_id'], _uuid(1));
+    // It is one more phone, and its code was only for it.
+    expectRefusal(await accept(home.data['code'], 51), 410, 'invite_used');
+    expect(
+      (await ask('GET', '/account', headers: session(1))).data['homes'],
+      [containsPair('phones', 2)],
+    );
+
+    expectRefusal(await goBack(1, session: 2), 404, 'home_unknown');
+    expectRefusal(await goBack(2, session: 1), 404, 'home_unknown');
+    expectRefusal(await goBack(3, session: 1), 404, 'home_unknown');
+    expectRefusal(await goBack(1, session: 9), 401, 'session');
+  });
+
+  test('the phones of a home know whether it has an owner', () async {
+    await signIn();
+    await createHome(1);
+    Future<Object?> hasOwner() async => (await ask(
+          'GET',
+          '/sync',
+          headers: {
+            'Authorization': 'Bearer ${_key(101)}',
+            'X-Protocol': '$syncProtocolVersion',
+            'X-Time': '${now().millisecondsSinceEpoch}',
+          },
+        ))
+            .data['has_owner'];
+    expect(await hasOwner(), isFalse);
+    await linkHome(1, session: 1);
+    expect(await hasOwner(), isTrue);
+  });
+
   test('a home from before accounts can be linked, once', () async {
     await signIn();
     await signIn(email: 'beto@example.com', key: 2);

@@ -595,7 +595,7 @@ other one really got.
 - **Discovery**: advertise the mDNS service `_groceries._tcp` with TXT records containing a protocol version, `hash(household_id)`, and the stable member ID; never include the secret. Phones only attempt preflight with peers advertising their own household hash. Matching advertisements are not trusted until the preflight response is authenticated.
 - **Authentication**: every request is signed with HMAC-SHA256 using the secret. Reject if the timestamp is more than ±5 minutes off (replay protection).
 - **Known limitation**: v1 traffic is authenticated but **not encrypted**. Someone on your WiFi could read (not modify) list contents. Fine for groceries; if wanted later, add TLS with pinned certificates derived at pairing time.
-- **With the server**, each phone has its own key and the household secret is not sent, so whoever runs the server can't pass for a phone on your network. That changes in step 6: when a phone is removed, the server has to give the others a new secret. See [§16](#16-server-in-progress).
+- **With the server**, each phone has its own key. The household secret is only sent when the home has an owner, to bring it back on a new phone. Whoever runs the server could then pass for a phone, but only from your own network. See [§16](#16-server-in-progress).
 - **Home WiFi (SSID)** is not used. Android requires location permission to read it, and SSIDs are not unique. The secret is what gates access, not the network name.
 
 ## 7. Repository API
@@ -962,6 +962,12 @@ Only who connects a household needs one. The others join with an invite.
 - **A home has one owner**, or none if it is from before accounts. An account can have 5.
   The server also keeps its name and its wifi secret, to bring it back whole on another
   phone. It can already read the shared lists, and the secret is only good on their wifi.
+- **Coming back on a new phone is an invite to oneself.** The owner asks for their home
+  and gets what an invite has: its name, its wifi secret and a code for the server. From
+  there on it is joining, so they are someone new for the household, and take the old
+  person off the list. Private lists were only on the other phone.
+- **The phones know whether their home has an owner**, not who it is, so that nobody thinks
+  they need an account when someone already has one.
 - **Deleting the account deletes its homes** from the server, and ends the sync of all
   their phones. Each one keeps its lists, and wifi sync goes on.
 
@@ -990,8 +996,8 @@ Only who connects a household needs one. The others join with an invite.
 | 5 | Online, for our home | Ready to deploy, see `server/DEPLOY.md` |
 | 6a | Accounts on the server | Done |
 | 6b | Signing in from the app | Done |
-| 6c | Getting a home back on another phone | Next |
-| 6d | Removing a phone | |
+| 6c | Getting a home back on another phone | Done |
+| 6d | Removing a phone | Next |
 | 6e | Google on Android | |
 | 7 | Payments | |
 
@@ -1022,6 +1028,9 @@ Only who connects a household needs one. The others join with an invite.
   writes `!` in it when someone else saved something, and `.` every 25 seconds so that
   nobody in between closes it. It never says what changed. If a minute goes by without
   hearing anything, the phone opens it again.
+- **Two phones can be the same member**: Android copies the app to a new one, key included.
+  Both hear the news, up to 3 requests for each member, and both hear what either does,
+  since there is no telling them apart.
 - **What the phone saves** is in `local_state`: its key, the household it got into, and
   the invite code while it hasn't been used. Changing household deletes them. The key is
   saved before asking, so losing the answer doesn't lock the phone out.

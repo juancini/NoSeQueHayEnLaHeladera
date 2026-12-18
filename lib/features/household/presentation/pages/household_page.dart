@@ -11,13 +11,16 @@ import '../../../../core/theme/cafe_theme.dart';
 import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
 import '../../../../core/widgets/cafe_sign.dart';
+import '../../../sync/data/account_sync.dart';
 import '../../../sync/data/server_sync.dart';
 import '../../../sync/data/sync_service.dart';
 import '../../../sync/presentation/providers/sync_providers.dart';
 import '../../../sync/presentation/server_messages.dart';
 import '../../../sync/presentation/widgets/account_section.dart';
 import '../../../sync/presentation/widgets/server_section.dart';
+import '../../../sync/presentation/widgets/sign_in_dialog.dart';
 import '../../../sync/presentation/widgets/sync_status_box.dart';
+import '../../../sync/presentation/widgets/which_home_sheet.dart';
 import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
 import '../../domain/entities/household_invite.dart';
 import '../providers/household_providers.dart';
@@ -174,10 +177,24 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
 
     final name = await _askForName(context, 'Tu nombre');
     if (name == null || !context.mounted) return;
+    await _join(context, ref, invite, name);
+  }
+
+  Future<void> _join(
+    BuildContext context,
+    WidgetRef ref,
+    HouseholdInvite invite,
+    String name, {
+    bool isReturning = false,
+  }) async {
     try {
-      await ref.read(householdRepositoryProvider).joinFromQr(payload, name);
+      await ref
+          .read(householdRepositoryProvider)
+          .joinFromQr(invite.toPayload(), name);
       ref.invalidate(currentHouseholdProvider);
-      if (context.mounted) await _joinServer(context, ref, invite);
+      if (context.mounted) {
+        await _joinServer(context, ref, invite, isReturning: isReturning);
+      }
     } catch (error) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -187,11 +204,54 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     }
   }
 
+  /// Brings back a home of the account, for example on a new phone.
+  Future<void> _returnHome(
+    BuildContext context,
+    WidgetRef ref,
+    AccountSync account,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String text) =>
+        messenger.showSnackBar(SnackBar(content: Text(text)));
+
+    if (!account.state.isSignedIn && !await askToSignIn(context, account)) {
+      return;
+    }
+    final isFresh = await account.refresh();
+    if (!context.mounted) return;
+    final AccountState(:homes, :reason, :email) = account.state;
+    if (!isFresh || homes == null) {
+      say(reason == null ? noConnectionMessage : serverRefusalMessage(reason));
+      return;
+    }
+    if (homes.isEmpty) {
+      say('No hay hogares a nombre de $email. Creá uno, o pedile una '
+          'invitación a alguien de tu hogar.');
+      return;
+    }
+    final homeId = await askWhichHome(context, homes);
+    if (homeId == null || !context.mounted) return;
+    final name = await _askForName(context, 'Tu nombre');
+    if (name == null || !context.mounted) return;
+
+    late final HouseholdInvite invite;
+    final problem = await problemAsking(
+      () async => invite = await account.returnTo(homeId),
+    );
+    if (!context.mounted) return;
+    if (problem != null) {
+      say(problem);
+      return;
+    }
+    await _join(context, ref, invite, name, isReturning: true);
+  }
+
   Future<void> _joinServer(
     BuildContext context,
     WidgetRef ref,
-    HouseholdInvite invite,
-  ) async {
+    HouseholdInvite invite, {
+    bool isReturning = false,
+  }) async {
     final server = ref.read(serverSyncProvider);
     final code = invite.serverCode;
     if (server == null || code == null) return;
@@ -201,6 +261,10 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
       SnackBar(
         content: Text(
           switch (server.state.phase) {
+            // Whoever comes back is someone new for the household.
+            ServerPhase.synced when isReturning =>
+              'Volviste a ${invite.householdName}. Si en Personas aparecés dos '
+                  'veces, tocá la anterior para quitarla.',
             ServerPhase.synced ||
             ServerPhase.syncing =>
               '¡Automágico! Este teléfono ya se sincroniza solo.',
@@ -398,7 +462,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
                     ),
                     children: [
                       if (current == null)
-                        _buildWelcome()
+                        _buildWelcome(account)
                       else ...[
                         PeopleSection(
                           onInvite: () => _showInvite(context, ref),
@@ -433,7 +497,7 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     );
   }
 
-  Widget _buildWelcome() => CafePanel(
+  Widget _buildWelcome(AccountSync? account) => CafePanel(
         icon: Icons.home_rounded,
         title: 'Compartí la lista de compras',
         children: [
@@ -461,6 +525,17 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
             label: 'Pegar invitación',
             onPressed: () => _pasteInvite(context, ref),
           ),
+          if (account != null) ...[
+            const SizedBox(height: 16),
+            const Text('¿Teléfono nuevo? Si el hogar está a tu nombre, entrá '
+                'con tu email y traelo.'),
+            const SizedBox(height: 8),
+            CafeButton(
+              icon: Icons.person,
+              label: 'Ya tengo una cuenta',
+              onPressed: () => _returnHome(context, ref, account),
+            ),
+          ],
         ],
       );
 

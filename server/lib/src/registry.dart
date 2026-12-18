@@ -135,10 +135,44 @@ class Registry {
     );
   }
 
+  /// Whether the home is of some account.
+  Future<bool> hasOwner(String homeId) async => (await _database.query(
+        'home',
+        columns: ['id'],
+        where: 'id = ? AND owner_id IS NOT NULL',
+        whereArgs: [homeId],
+      ))
+          .isNotEmpty;
+
+  /// All that a phone with nothing needs to get into a home of [account]: the
+  /// same as in an invite made by another phone.
+  Future<({String name, String wifiSecret, String code})> inviteOwner(
+    SignedInAccount account,
+    String homeId,
+  ) async {
+    final homes = await _database.query(
+      'home',
+      where: 'id = ? AND owner_id = ?',
+      whereArgs: [homeId, account.id],
+    );
+    if (homes.isEmpty) throw const Refusal(404, 'home_unknown');
+    return (
+      name: homes.first['name']! as String,
+      wifiSecret: homes.first['wifi_secret']! as String,
+      code: (await _createInvite(homeId, madeBy: account.id)).code,
+    );
+  }
+
   /// A code that lets one more phone into the home of [phone].
   Future<({String code, DateTime expiresAt})> createInvite(
     ConnectedPhone phone,
-  ) async {
+  ) =>
+      _createInvite(phone.homeId, madeBy: phone.memberId);
+
+  Future<({String code, DateTime expiresAt})> _createInvite(
+    String homeId, {
+    required String madeBy,
+  }) async {
     final random = Random.secure();
     final code = base64Url.encode(
       List.generate(18, (_) => random.nextInt(256)),
@@ -147,15 +181,15 @@ class Registry {
     await _database.transaction((transaction) async {
       await transaction.insert('invite', {
         'code_hash': fingerprint(code),
-        'home_id': phone.homeId,
-        'made_by': phone.memberId,
+        'home_id': homeId,
+        'made_by': madeBy,
         'expires_at': expiresAt.millisecondsSinceEpoch,
       });
       await transaction.delete(
         'invite',
         where: 'home_id = ? AND code_hash NOT IN (SELECT code_hash FROM invite '
             'WHERE home_id = ? ORDER BY expires_at DESC, rowid DESC LIMIT ?)',
-        whereArgs: [phone.homeId, phone.homeId, _maxInvites],
+        whereArgs: [homeId, homeId, _maxInvites],
       );
     });
     return (code: code, expiresAt: expiresAt);

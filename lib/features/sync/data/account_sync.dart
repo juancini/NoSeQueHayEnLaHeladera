@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:heladera_sync/heladera_sync.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../household/domain/entities/household_invite.dart';
 import 'server_sync.dart';
 
 class AccountState {
@@ -130,6 +131,23 @@ class AccountSync {
 
   /// Puts the current household, already on the server, in its name.
   Future<void> linkHome() => _asOwner(_server.linkHome);
+
+  /// An invite to one of the homes of the account, for a phone without any.
+  Future<HouseholdInvite> returnTo(String homeId) async {
+    final key = await _session();
+    try {
+      final home = await _account(key).returnTo(homeId);
+      return HouseholdInvite(
+        householdId: homeId,
+        householdName: home.name,
+        secret: home.wifiSecret,
+        serverCode: home.code,
+      );
+    } on ServerRefusal catch (refusal) {
+      await _onRefusal(refusal, key);
+      rethrow;
+    }
+  }
 
   /// Deletes the account and its homes from the server. The phones keep what
   /// they have.

@@ -523,22 +523,87 @@ void main() {
     expect(heard, {'ana': 0, 'beto': 1, 'eva': 0});
   });
 
-  test('only phones that are in can listen, one request each', () async {
+  test('two copies of the same phone hear each other and end up the same',
+      () async {
+    await ana.save('milk', 'Leche', at: 1, drawing: utf8.encode('<svg/>'));
+    await ana.sync();
+    await beto.sync();
+    await ana.sync();
+    final copy = await ana.copyTo(
+      Directory('${directory.path}/copy'),
+      databaseFactoryFfi,
+    );
+    addTearDown(copy.database.database.close);
+    expect(copy.key, ana.key);
+
+    final heard = {ana: 0, copy: 0, beto: 0};
+    for (final phone in [ana, copy, beto]) {
+      final listening = phone.peer.news(openTo(() => server)).listen((changed) {
+        if (changed) heard[phone] = heard[phone]! + 1;
+      });
+      addTearDown(listening.cancel);
+    }
+    await pumpEventQueue();
+    expect(news.listenerCount, 3);
+
+    // Each one does something before knowing about the other.
+    await ana.save('bread', 'Pan', at: 10);
+    await copy.save('salt', 'Sal', at: 11);
+    await copy.save('milk', 'Leche entera', at: 12);
+    await ana.sync();
+    await pumpEventQueue();
+    expect(heard[copy], 1);
+    expect(heard[beto], 1);
+    await copy.sync();
+    await pumpEventQueue();
+    final afterBoth = heard[ana]!;
+    expect(afterBoth, 2);
+    await ana.sync();
+    await beto.sync();
+    await pumpEventQueue();
+    // Asking without bringing anything is not news, so it doesn't go on for ever.
+    expect(heard[ana], afterBoth);
+
+    final expected = {
+      'Leche entera': (null, '<svg/>'),
+      'Pan': (null, null),
+      'Sal': (null, null),
+    };
+    for (final phone in [ana, copy, beto]) {
+      expect(await phone.products, expected);
+      expect(await phone.people, ['Ana', 'Beto']);
+    }
+  });
+
+  test('a phone knows whether its home has an owner', () async {
+    expect(ana.peer.hasOwner, isNull);
+    await ana.sync();
+    expect(ana.peer.hasOwner, isFalse);
+  });
+
+  test('only phones that are in can listen, with a few requests each',
+      () async {
     final open = openTo(() => server);
     final intruder = await phone(1, 4, 'Intruso');
     await expectLater(
       intruder.peer.news(open).first,
       _refusal(401, 'key'),
     );
-    var ended = false;
-    final first = ana.peer.news(open).listen(null, onDone: () => ended = true);
-    await pumpEventQueue();
-    final second = ana.peer.news(open).listen(null);
-    await pumpEventQueue();
-    expect((ended, news.listenerCount), (true, 1));
+    final ended = <int>[];
+    final listening = <StreamSubscription<bool>>[];
+    for (var i = 0; i < 4; i++) {
+      listening.add(
+        ana.peer.news(open).listen(null, onDone: () => ended.add(i)),
+      );
+      await pumpEventQueue();
+    }
+    // The oldest one leaves its place.
+    expect(ended, [0]);
+    expect(news.listenerCount, 3);
 
-    await second.cancel();
-    await first.cancel();
+    for (final subscription in listening) {
+      await subscription.cancel();
+    }
     expect(news.listenerCount, 0);
   });
 

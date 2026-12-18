@@ -24,13 +24,21 @@ enum ServerPhase {
 }
 
 class ServerState {
-  const ServerState(this.phase, {this.reason, this.lastSyncedAt});
+  const ServerState(
+    this.phase, {
+    this.reason,
+    this.lastSyncedAt,
+    this.hasOwner,
+  });
 
   final ServerPhase phase;
 
   /// The word the server used to say no, like `clock`.
   final String? reason;
   final DateTime? lastSyncedAt;
+
+  /// Whether the household is of some account. Null until the server says.
+  final bool? hasOwner;
 }
 
 /// How long to wait for each thing.
@@ -106,6 +114,7 @@ class ServerSync with WidgetsBindingObserver {
 
   ServerState _state = const ServerState(ServerPhase.disconnected);
   DateTime? _lastSyncedAt;
+  bool? _hasOwner;
   bool _isConnected = false;
   bool _inForeground = true;
   bool _disposed = false;
@@ -162,6 +171,7 @@ class ServerSync with WidgetsBindingObserver {
     _retry = _times.firstRetry;
     _stopListening();
     _lastSyncedAt = null;
+    _hasOwner = null;
     _state = const ServerState(ServerPhase.disconnected);
     return sync();
   }
@@ -217,6 +227,7 @@ class ServerSync with WidgetsBindingObserver {
       if (!isCurrent()) return;
       _retry = _times.firstRetry;
       _lastSyncedAt = DateTime.now();
+      _hasOwner = server.hasOwner;
       _publish(ServerPhase.synced);
       _listen(server);
     } on ServerRefusal catch (refusal) {
@@ -342,6 +353,8 @@ class ServerSync with WidgetsBindingObserver {
     }
     await ServerSyncPeer(send: _send, key: account.key)
         .linkHome(await _owner(account.homeId, session));
+    // To know that it has an owner now.
+    await sync();
   }
 
   Future<HomeOwner> _owner(String homeId, String session) =>
@@ -485,7 +498,12 @@ class ServerSync with WidgetsBindingObserver {
   }
 
   void _publish(ServerPhase phase, [String? reason]) {
-    _state = ServerState(phase, reason: reason, lastSyncedAt: _lastSyncedAt);
+    _state = ServerState(
+      phase,
+      reason: reason,
+      lastSyncedAt: _lastSyncedAt,
+      hasOwner: _hasOwner,
+    );
     if (!_states.isClosed) _states.add(_state);
   }
 

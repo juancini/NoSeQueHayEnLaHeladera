@@ -92,6 +92,9 @@ class _Account implements AccountSync {
   final _Server _server;
   final _states = StreamController<AccountState>.broadcast();
 
+  /// What it takes to go back to a home.
+  final HouseholdInvite _home = _invite.withServerCode(_code);
+
   /// The homes that the server says it has, or null when it can't be reached.
   List<ServerHome>? homes = const [];
 
@@ -145,6 +148,12 @@ class _Account implements AccountSync {
     await _ask('link');
     homes = const [(id: 'home', name: 'Casa')];
     await refresh();
+  }
+
+  @override
+  Future<HouseholdInvite> returnTo(String homeId) async {
+    await _ask('return to $homeId');
+    return _home;
   }
 
   @override
@@ -359,7 +368,7 @@ void main() {
     final (_, server) = await open(
       tester,
       signedInAs: const AccountState(),
-      state: const ServerState(ServerPhase.synced),
+      state: const ServerState(ServerPhase.synced, hasOwner: false),
     );
     await tap(tester, 'Entrar con mi email');
     await tester.enterText(find.byType(TextField), 'ana@example.com');
@@ -380,19 +389,57 @@ void main() {
 
   testWidgets('only offers what makes sense', (tester) async {
     const offline = AccountState(email: 'ana@example.com');
-    for (final (name, state, who, homes, offersLink) in [
-      ('not connected', ServerPhase.disconnected, signedIn, mine.sublist(1), false),
-      ('connected', ServerPhase.synced, signedIn, mine.sublist(1), true),
-      ('mine', ServerPhase.synced, signedIn, mine, false),
-      ('who knows', ServerPhase.retrying, offline, null, false),
+    const none = <ServerHome>[];
+    for (final (name, state, who, homes, says, offersLink) in [
+      (
+        'not connected',
+        const ServerState(ServerPhase.disconnected),
+        signedIn,
+        none,
+        null,
+        false,
+      ),
+      (
+        'of nobody',
+        const ServerState(ServerPhase.synced, hasOwner: false),
+        signedIn,
+        none,
+        'no está a nombre de nadie',
+        true,
+      ),
+      (
+        'of someone else',
+        const ServerState(ServerPhase.synced, hasOwner: true),
+        signedIn,
+        none,
+        'a nombre de otra cuenta',
+        false,
+      ),
+      (
+        'mine',
+        const ServerState(ServerPhase.synced, hasOwner: true),
+        signedIn,
+        mine,
+        'está a tu nombre',
+        false,
+      ),
+      (
+        'who knows',
+        const ServerState(ServerPhase.retrying),
+        offline,
+        null,
+        null,
+        false,
+      ),
     ]) {
-      await open(
-        tester,
-        state: ServerState(state),
-        signedInAs: who,
-        homes: homes,
-      );
+      await open(tester, state: state, signedInAs: who, homes: homes);
       expect(find.text('ana@example.com'), findsOneWidget, reason: name);
+      expect(
+        find.textContaining('Este hogar'),
+        says == null ? findsNothing : findsOneWidget,
+        reason: name,
+      );
+      if (says != null) expect(find.textContaining(says), findsOneWidget);
       expect(
         find.text('Ponerlo a mi nombre'),
         offersLink ? findsOneWidget : findsNothing,
@@ -400,11 +447,93 @@ void main() {
       );
     }
 
+    // Nobody should think they need an account when they don't.
+    for (final (hasOwner, text) in [
+      (true, 'no te hace falta una cuenta'),
+      (false, '¿Conectaste vos este hogar?'),
+      (null, null),
+    ]) {
+      await open(
+        tester,
+        state: ServerState(ServerPhase.synced, hasOwner: hasOwner),
+        signedInAs: const AccountState(),
+      );
+      expect(
+        find.text('Mi cuenta'),
+        text == null ? findsNothing : findsOneWidget,
+      );
+      if (text != null) expect(find.textContaining(text), findsOneWidget);
+    }
+
     // Also without a household, to be able to sign out or delete it.
     await open(tester, household: null);
     expect(find.text('Cerrar sesión'), findsOneWidget);
     await tap(tester, 'Cerrar sesión');
     expect(find.text('Mi cuenta'), findsNothing);
+  });
+
+  testWidgets('a new phone can bring a home back', (tester) async {
+    final (households, server) = await open(
+      tester,
+      household: null,
+      signedInAs: const AccountState(),
+      homes: [(id: 'other', name: 'Playa'), ...mine],
+    );
+    await tap(tester, 'Ya tengo una cuenta');
+    await tester.enterText(find.byType(TextField), 'ana@example.com');
+    await tap(tester, 'Mandar código');
+    await tester.enterText(find.byType(TextField), '123456');
+    await tap(tester, 'Entrar');
+    expect(find.text('Playa'), findsOneWidget);
+    expect(find.textContaining('Las privadas solo estaban'), findsOneWidget);
+
+    // Nothing happens until it has a name.
+    await tap(tester, 'Casa');
+    await tap(tester, 'Cancelar');
+    expect(households.household, isNull);
+    expect(server.calls, hasLength(2));
+
+    // The second time it already knows who it is.
+    await tap(tester, 'Ya tengo una cuenta');
+    await tap(tester, 'Casa');
+    await tester.enterText(find.byType(TextField), 'Ana');
+    await tap(tester, 'Continuar');
+    expect(server.calls.skip(2), [
+      'return to home',
+      'join household',
+      'join server $_code',
+    ]);
+    expect(find.textContaining('Volviste a Casa'), findsOneWidget);
+    expect(find.text('Ya tengo una cuenta'), findsNothing);
+  });
+
+  testWidgets('bringing a home back says what is wrong', (tester) async {
+    Future<void> expectText(String text) async {
+      expect(find.textContaining(text), findsOneWidget, reason: text);
+      ScaffoldMessenger.of(tester.element(find.byType(HouseholdPage)))
+          .removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+    }
+
+    final (households, server) = await open(tester, household: null);
+    await tap(tester, 'Ya tengo una cuenta');
+    await expectText('No hay hogares a nombre de ana@example.com');
+
+    account.homes = null;
+    await tap(tester, 'Ya tengo una cuenta');
+    await expectText('No se pudo conectar');
+
+    account.homes = mine;
+    server.problem = const ServerRefusal(404, 'home_unknown');
+    await tap(tester, 'Ya tengo una cuenta');
+    await tap(tester, 'Casa');
+    await tester.enterText(find.byType(TextField), 'Ana');
+    await tap(tester, 'Continuar');
+    await expectText('ya no está a tu nombre');
+    expect(households.household, isNull);
+
+    await open(tester, household: null, withServer: false);
+    expect(find.text('Ya tengo una cuenta'), findsNothing);
   });
 
   testWidgets('a session that ended says so', (tester) async {
@@ -546,7 +675,7 @@ void main() {
     final (_, server) = await open(
       tester,
       signedInAs: const AccountState(),
-      state: const ServerState(ServerPhase.synced),
+      state: const ServerState(ServerPhase.synced, hasOwner: false),
     );
     await tap(tester, 'Entrar con mi email');
     tester.platformDispatcher.textScaleFactorTestValue = 2;

@@ -121,6 +121,18 @@ class HeladeraServer {
         await _registry.linkHome(phone, await _ownership(request, data));
         return _json(200, {'home_id': phone.homeId});
 
+      case ('POST', '/homes/return'):
+        final data = await _read(request);
+        final invite = await _registry.inviteOwner(
+          await _signedIn(request),
+          _id(data, 'home_id'),
+        );
+        return _json(200, {
+          'name': invite.name,
+          'wifi_secret': invite.wifiSecret,
+          'code': invite.code,
+        });
+
       case ('POST', '/invites'):
         final invite = await _registry.createInvite(await _phone(request));
         return _json(200, {
@@ -234,9 +246,11 @@ class HeladeraServer {
     try {
       switch ((request.method, path)) {
         case ('GET', '/sync'):
+          final hasOwner = await _registry.hasOwner(phone.homeId);
           return await _homes.use(
             phone.homeId,
-            (home) async => _json(200, {'id': home.copyId}),
+            (home) async =>
+                _json(200, {'id': home.copyId, 'has_owner': hasOwner}),
           );
 
         case ('POST', '/sync/manifest'):
