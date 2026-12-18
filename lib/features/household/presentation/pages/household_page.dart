@@ -10,20 +10,18 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../../../core/theme/cafe_theme.dart';
 import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
-import '../../../../core/widgets/cafe_sign.dart';
+import '../../../../core/widgets/cafe_page_header.dart';
+import '../../../account/presentation/widgets/account_entry.dart';
 import '../../../sync/data/account_sync.dart';
 import '../../../sync/data/server_sync.dart';
 import '../../../sync/data/sync_service.dart';
 import '../../../sync/presentation/providers/sync_providers.dart';
 import '../../../sync/presentation/server_messages.dart';
-import '../../../sync/presentation/widgets/account_section.dart';
 import '../../../sync/presentation/widgets/server_section.dart';
 import '../../../sync/presentation/widgets/sign_in_dialog.dart';
 import '../../../sync/presentation/widgets/sync_status_box.dart';
 import '../../../sync/presentation/widgets/which_home_sheet.dart';
 import '../../../reminders/presentation/widgets/reminder_settings_section.dart';
-import '../../../vault/presentation/providers/vault_providers.dart';
-import '../../../vault/presentation/widgets/vault_section.dart';
 import '../../domain/entities/household_invite.dart';
 import '../providers/household_providers.dart';
 import '../widgets/paste_invite_dialog.dart';
@@ -437,6 +435,12 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
     final household = ref.watch(currentHouseholdProvider);
     final server = ref.watch(serverSyncProvider);
     final account = ref.watch(accountSyncProvider);
+    // Or had one, until the server ended it.
+    final hasAccount = ref.watch(accountStateProvider).when(
+          data: (state) => state.isSignedIn || state.reason != null,
+          loading: () => false,
+          error: (_, __) => false,
+        );
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark,
       child: Scaffold(
@@ -444,8 +448,9 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
           bottom: false,
           child: Column(
             children: [
-              _Header(
-                name: household.when(
+              CafePageHeader(
+                title: 'Tu hogar',
+                tag: household.when(
                   data: (current) => current?.name,
                   loading: () => null,
                   error: (_, __) => null,
@@ -466,6 +471,11 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
                       20 + MediaQuery.paddingOf(context).bottom,
                     ),
                     children: [
+                      if (account != null &&
+                          (current != null || hasAccount)) ...[
+                        const AccountEntry(),
+                        const SizedBox(height: 14),
+                      ],
                       if (current == null)
                         _buildWelcome(account)
                       else ...[
@@ -485,13 +495,6 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
                         _buildSync(),
                       ],
                       const SizedBox(height: 14),
-                      if (account != null)
-                        AccountSection(
-                          account: account,
-                          householdId: current?.id,
-                        ),
-                      if (ref.watch(vaultSyncProvider) case final vault?)
-                        VaultSection(vault: vault),
                       const ReminderSettingsSection(),
                     ],
                   ),
@@ -619,37 +622,6 @@ class _HouseholdPageState extends ConsumerState<HouseholdPage> {
             onPressed: _syncing ? null : _syncWithAddress,
           ),
         ],
-      );
-}
-
-class _Header extends StatelessWidget {
-  const _Header({required this.name});
-
-  /// Name of the household, or null if there isn't one.
-  final String? name;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (Navigator.of(context).canPop()) ...[
-              SizedBox(
-                width: 56,
-                child: CafeButton(
-                  icon: Icons.arrow_back_rounded,
-                  tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-                  height: 62,
-                  fontSize: 18,
-                  onPressed: () => Navigator.of(context).maybePop(),
-                ),
-              ),
-              const SizedBox(width: 8),
-            ],
-            Expanded(child: CafeSign(title: 'Tu hogar', tag: name)),
-          ],
-        ),
       );
 }
 

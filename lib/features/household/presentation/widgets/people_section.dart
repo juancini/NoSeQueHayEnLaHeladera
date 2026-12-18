@@ -4,12 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/cafe_theme.dart';
 import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
-import '../../../groceries/presentation/pages/draw_product_image_page.dart';
-import '../../../groceries/presentation/providers/grocery_providers.dart';
 import '../../../sync/data/server_sync.dart';
 import '../../../sync/presentation/providers/sync_providers.dart';
 import '../../../sync/presentation/server_messages.dart';
 import '../../domain/entities/member.dart';
+import '../draw_me.dart';
 import '../providers/household_providers.dart';
 import 'member_avatar.dart';
 
@@ -18,23 +17,6 @@ class PeopleSection extends ConsumerWidget {
   const PeopleSection({required this.onInvite, super.key});
 
   final VoidCallback onInvite;
-
-  Future<void> _drawMe(BuildContext context, WidgetRef ref, Member me) async {
-    await _change(ScaffoldMessenger.of(context), () async {
-      final drawing = await loadEditableDrawing(
-        ref.read(drawingImageStorageProvider),
-        me.imageSrc,
-      );
-      if (!context.mounted) return;
-      final svg = await showStickerEditor(
-        context,
-        title: 'Tu dibujo',
-        drawing: drawing,
-      );
-      if (svg == null) return;
-      await ref.read(householdRepositoryProvider).updateMyDrawing(svg);
-    });
-  }
 
   /// Only who has the household in their name can disconnect a phone. The others
   /// can only tidy the list.
@@ -140,7 +122,7 @@ class PeopleSection extends ConsumerWidget {
                 _Person(
                   member: member,
                   onTap: () => member.isMe
-                      ? _drawMe(context, ref, member)
+                      ? drawMe(context, ref, member)
                       : _offerToRemove(context, ref, member),
                 ),
             ],

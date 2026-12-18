@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/theme/cafe_theme.dart';
 import '../../../../core/widgets/cafe_button.dart';
 import '../../../../core/widgets/cafe_panel.dart';
+import '../../../account/presentation/widgets/account_info.dart';
 import '../../data/account_sync.dart';
 import '../../data/server_sync.dart';
 import '../providers/sync_providers.dart';
@@ -13,8 +13,7 @@ import 'sync_status_box.dart';
 
 /// The account of whoever uses this phone, if they have one.
 ///
-/// Most people don't need it, so it only shows to who is signed in, or when the
-/// household is connected and someone may want it in their name.
+/// Most people don't need one, and whoever isn't signed in is told so.
 class AccountSection extends ConsumerStatefulWidget {
   const AccountSection({
     required this.account,
@@ -43,8 +42,8 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
     _say(problem ?? done);
   }
 
-  void _say(String text) => ScaffoldMessenger.of(context)
-      .showSnackBar(SnackBar(content: Text(text)));
+  void _say(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> _delete() async {
     // The warning has to name all the homes that will be deleted.
@@ -52,7 +51,8 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
     final isFresh = await widget.account.refresh();
     if (!mounted) return;
     setState(() => _busy = false);
-    final AccountState(:isSignedIn, :homes, :hasVault) = widget.account.state;
+    final AccountState(:isSignedIn, :homes, :hasVault, :isCovered) =
+        widget.account.state;
     // The box already says why.
     if (!isSignedIn) return;
     if (!isFresh || homes == null) {
@@ -79,6 +79,7 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
             if (hasVault ?? false)
               'También se borran las listas privadas que guardaste. Siguen '
                   'solo en los teléfonos donde ya están.',
+            if (isCovered) 'Tu plan se pierde con la cuenta.',
             'No se puede deshacer.',
           ].join('\n\n'),
         ),
@@ -110,20 +111,16 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
         );
     // What the server said the last time. Null when the household isn't there.
     final hasOwner = ref.watch(serverStateProvider).when(
-          data: (state) => state.phase == ServerPhase.disconnected
-              ? null
-              : state.hasOwner,
+          data: (state) =>
+              state.phase == ServerPhase.disconnected ? null : state.hasOwner,
           loading: () => null,
           error: (_, __) => null,
         );
-    if (!state.isSignedIn && hasOwner == null && state.reason == null) {
-      return const SizedBox.shrink();
-    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: CafePanel(
         icon: Icons.person,
-        title: 'Mi cuenta',
+        title: 'Datos',
         children: state.email == null
             ? _buildSignedOut(context, state, hasOwner: hasOwner)
             : _buildSignedIn(context, state, hasOwner: hasOwner),
@@ -145,16 +142,18 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
           ),
           const SizedBox(height: 12),
         ],
-        if (hasOwner != null) ...[
-          Text(
-            hasOwner
-                ? 'Este hogar ya está a nombre de alguien, así que no te hace '
-                    'falta una cuenta. Si es la tuya, entrá para manejarlo.'
-                : '¿Conectaste vos este hogar? Entrá y ponelo a tu nombre. Los '
-                    'demás no necesitan una cuenta.',
-          ),
-          const SizedBox(height: 12),
-        ],
+        Text(
+          switch (hasOwner) {
+            true =>
+              'Este hogar ya está a nombre de alguien, así que no te hace '
+                  'falta una cuenta. Si es la tuya, entrá para manejarlo.',
+            false => '¿Conectaste vos este hogar? Entrá y ponelo a tu nombre. '
+                'Los demás no necesitan una cuenta.',
+            null => 'Solo necesita una cuenta quien conecta un hogar a internet. Con '
+                'ella también podés recuperarlo en otro teléfono.',
+          },
+        ),
+        const SizedBox(height: 12),
         CafeButton(
           icon: Icons.mail_outline,
           label: 'Entrar con mi email',
@@ -170,16 +169,9 @@ class _AccountSectionState extends ConsumerState<AccountSection> {
     final householdId = widget.householdId;
     final isMine = householdId == null ? null : state.owns(householdId);
     return [
-      SyncStatusBox(
-        icon: Icons.check_circle,
-        text: state.email!,
-        color: CafeColors.leaf,
-      ),
+      AccountInfo(state: state),
       const SizedBox(height: 12),
-      if (isMine ?? false) ...[
-        const Text('Este hogar está a tu nombre.'),
-        const SizedBox(height: 12),
-      ] else if (isMine == false && (hasOwner ?? false)) ...[
+      if (isMine == false && (hasOwner ?? false)) ...[
         const Text('Este hogar está a nombre de otra cuenta.'),
         const SizedBox(height: 12),
       ] else if (isMine == false && hasOwner == false) ...[

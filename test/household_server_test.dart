@@ -314,9 +314,6 @@ void main() {
       (tester) async {
     final (_, server) =
         await open(tester, signedInAs: const AccountState());
-    // Most people never need to know about accounts.
-    expect(find.text('Mi cuenta'), findsNothing);
-
     await tap(tester, 'Conectar este hogar');
     await tap(tester, 'Mandar código');
     expect(server.calls, isEmpty);
@@ -355,7 +352,8 @@ void main() {
     ]);
     expect(find.text('Lista sincronizada'), findsOneWidget);
     expect(find.text('ana@example.com'), findsOneWidget);
-    expect(find.text('Este hogar está a tu nombre.'), findsOneWidget);
+    await tap(tester, 'Mi cuenta');
+    expect(find.text('Casa (1 de 5)'), findsOneWidget);
   });
 
   testWidgets('cancelling at any moment connects nothing', (tester) async {
@@ -410,6 +408,7 @@ void main() {
       signedInAs: const AccountState(),
       state: const ServerState(ServerPhase.synced, hasOwner: false),
     );
+    await tap(tester, 'Mi cuenta');
     await tap(tester, 'Entrar con mi email');
     await tester.enterText(find.byType(TextField), 'ana@example.com');
     await tap(tester, 'Mandar código');
@@ -423,7 +422,7 @@ void main() {
     server.problem = null;
     await tap(tester, 'Ponerlo a mi nombre');
     expect(server.calls.last, 'link');
-    expect(find.text('Este hogar está a tu nombre.'), findsOneWidget);
+    expect(find.text('Casa (1 de 5)'), findsOneWidget);
     expect(find.text('Ponerlo a mi nombre'), findsNothing);
   });
 
@@ -460,7 +459,7 @@ void main() {
         const ServerState(ServerPhase.synced, hasOwner: true),
         signedIn,
         mine,
-        'está a tu nombre',
+        null,
         false,
       ),
       (
@@ -473,6 +472,7 @@ void main() {
       ),
     ]) {
       await open(tester, state: state, signedInAs: who, homes: homes);
+      await tap(tester, 'Mi cuenta');
       expect(find.text('ana@example.com'), findsOneWidget, reason: name);
       expect(
         find.textContaining('Este hogar'),
@@ -491,24 +491,23 @@ void main() {
     for (final (hasOwner, text) in [
       (true, 'no te hace falta una cuenta'),
       (false, '¿Conectaste vos este hogar?'),
-      (null, null),
+      (null, 'Solo necesita una cuenta quien conecta'),
     ]) {
       await open(
         tester,
         state: ServerState(ServerPhase.synced, hasOwner: hasOwner),
         signedInAs: const AccountState(),
       );
-      expect(
-        find.text('Mi cuenta'),
-        text == null ? findsNothing : findsOneWidget,
-      );
-      if (text != null) expect(find.textContaining(text), findsOneWidget);
+      await tap(tester, 'Mi cuenta');
+      expect(find.textContaining(text), findsOneWidget);
     }
 
     // Also without a household, to be able to sign out or delete it.
     await open(tester, household: null);
-    expect(find.text('Cerrar sesión'), findsOneWidget);
+    await tap(tester, 'Mi cuenta');
     await tap(tester, 'Cerrar sesión');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     expect(find.text('Mi cuenta'), findsNothing);
   });
 
@@ -581,6 +580,9 @@ void main() {
       tester,
       signedInAs: const AccountState(reason: 'session'),
     );
+    // Without having to go in.
+    expect(find.textContaining('Volvé a entrar'), findsOneWidget);
+    await tap(tester, 'Mi cuenta');
     expect(find.textContaining('Volvé a entrar'), findsOneWidget);
     expect(find.text('Entrar con mi email'), findsOneWidget);
   });
@@ -592,8 +594,10 @@ void main() {
       state: const ServerState(ServerPhase.synced),
       homes: [...mine, (id: 'other', name: 'Playa')],
     );
+    await tap(tester, 'Mi cuenta');
     await tap(tester, 'Eliminar mi cuenta');
-    expect(find.textContaining('Casa, Playa'), findsOneWidget);
+    expect(find.textContaining('estos hogares: Casa, Playa.'), findsOneWidget);
+    expect(find.textContaining('Tu plan se pierde'), findsNothing);
     await tap(tester, 'Cancelar');
     expect(server.calls, isEmpty);
 
@@ -605,8 +609,10 @@ void main() {
 
     account
       ..homes = mine
-      ..hasVault = true;
+      ..hasVault = true
+      ..plan = const ServerPlan(kind: 'gift', state: ServerPlanState.active);
     await tap(tester, 'Eliminar mi cuenta');
+    expect(find.textContaining('Tu plan se pierde'), findsOneWidget);
     expect(find.textContaining('las listas privadas que'), findsOneWidget);
     await tap(tester, 'Cancelar');
 
@@ -618,7 +624,9 @@ void main() {
     expect(find.textContaining('No hay hogares a tu nombre'), findsOneWidget);
     await tap(tester, 'Eliminar');
     expect(server.calls, ['delete']);
-    expect(find.text('Mi cuenta'), findsNothing);
+    expect(find.text('Entrar con mi email'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     expect(find.text('Conectar este hogar'), findsOneWidget);
   });
 
@@ -727,6 +735,7 @@ void main() {
       signedInAs: const AccountState(),
       state: const ServerState(ServerPhase.synced, hasOwner: false),
     );
+    await tap(tester, 'Mi cuenta');
     await tap(tester, 'Entrar con mi email');
     tester.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);

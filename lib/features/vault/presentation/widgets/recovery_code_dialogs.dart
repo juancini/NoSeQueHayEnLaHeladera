@@ -145,8 +145,8 @@ class _UnlockDialogState extends State<_UnlockDialog> {
           onEditingComplete: _unlock,
           decoration: InputDecoration(
             labelText: 'Código de recuperación',
-            helperText: 'Está en Mis listas privadas, en un teléfono donde las '
-                'tengas, o donde lo hayas guardado.',
+            helperText: 'Está en Mi cuenta, en un teléfono donde tengas las '
+                'listas, o donde lo hayas guardado.',
             helperMaxLines: 4,
             errorText: _problem,
             errorMaxLines: 6,

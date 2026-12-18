@@ -89,7 +89,7 @@ class _VaultSectionState extends ConsumerState<VaultSection> {
     final confirmed = await _confirm(
       title: 'No tengo el código',
       text: 'Sin él nadie puede abrir las listas guardadas, tampoco nosotros. '
-          'Si las tenés en otro teléfono, buscalo ahí, en Ver mi código.\n\n'
+          'Si las tenés en otro teléfono, buscalo ahí, en Mi cuenta.\n\n'
           'Si no, podés empezar de nuevo con otro código. Se borran las que '
           'están guardadas. $here\n\nNo se puede deshacer.',
       action: 'Empezar de nuevo',

@@ -1017,7 +1017,7 @@ So that a new phone also gets the private lists back. Only if their owner asks f
   same person can go on without the code. Another account doesn't get them by itself: the
   screen names the lists and the account before saving, and if someone else was saving
   them, asks first. Deleting the account forgets the key.
-- **On the screen** it is **Mis listas privadas**, in Tu hogar. It only shows to who can
+- **On the screen** it is **Mis listas privadas**, in Mi cuenta. It only shows to who can
   use it, nothing is saved until they ask, and the code can be seen again at any time.
 - **Only for accounts with a plan**, up to 50 MB. Getting them back is always possible.
 
@@ -1114,8 +1114,12 @@ Still to do:
 - **The account is apart from the sync**, in `AccountSync`. It saves its key and email in
   `local_state`, under other names, so changing household doesn't sign out, and signing
   out stops no sync. A session that the server ended is forgotten the next time it is
-  used. **Mi cuenta** shows who is signed in and, when the home is connected but isn't
-  theirs, a button to put it in their name. Only the first one can.
+  used.
+- **Mi cuenta is its own page**, at the top of **Tu hogar**: the drawing of the person in
+  the middle, and below it their email, plan and homes, and the private lists. When the
+  home is connected but isn't of anyone, it has a button to put it in their name. Only the
+  first one can. The card that opens it also says if the session or the plan ended, so
+  that nobody has to go in to find out.
 - **Changing household in the middle of a sync** stops it: reading what to send and saving
   what arrives both check that the household is still the same.
 - Sync over Wi-Fi stays on too, and both can run at once. Each one remembers when it
